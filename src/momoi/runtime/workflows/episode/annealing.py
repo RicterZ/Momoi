@@ -131,7 +131,9 @@ class EpisodeAnnealingWorkflow:
             return False
         episode = candidate["episode"]
         episode_id = str(episode["id"])
-        user_prompt = render_episode_annealing_request(episode, candidate["messages"])
+        user_prompt = render_episode_annealing_request(
+            episode, candidate["messages"], candidate["evidence"],
+        )
         request = [{"role": "user", "content": user_prompt}]
         workflow_complete = False
         workflow_result: dict[str, object] | None = None
@@ -149,7 +151,7 @@ class EpisodeAnnealingWorkflow:
                 cues = await verify_episode_cues(
                     self.provider, raw_cues, claims,
                 )
-                working_summary = self.store.finish_episode_annealing(
+                narrative_summary = self.store.finish_episode_annealing(
                     episode_id,
                     int(candidate["through_ordinal"]),
                     raw_claims,
@@ -173,12 +175,12 @@ class EpisodeAnnealingWorkflow:
             workflow_complete = True
             workflow_result = {
                 "ok": True,
-                "working_summary": working_summary,
+                "narrative_summary": narrative_summary,
             }
             return {
                 "ok": True,
                 "state": "completed",
-                "summary_tokens": estimate_tokens(working_summary),
+                "summary_tokens": estimate_tokens(narrative_summary),
             }
 
         workflow = AgentWorkflow(
@@ -207,7 +209,7 @@ class EpisodeAnnealingWorkflow:
             )
             if not isinstance(result, dict) or not workflow_complete:
                 raise RuntimeError("episode summary ended before completion")
-            working_summary = str(result.get("working_summary") or "")
+            narrative_summary = str(result.get("narrative_summary") or "")
             log_event(
                 logger,
                 logging.DEBUG,
@@ -216,7 +218,7 @@ class EpisodeAnnealingWorkflow:
                 turn_id=turn_id,
                 episode_id=episode_id,
                 through_ordinal=candidate["through_ordinal"],
-                summary_tokens=estimate_tokens(working_summary),
+                summary_tokens=estimate_tokens(narrative_summary),
             )
             return True
         except asyncio.CancelledError:

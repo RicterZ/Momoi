@@ -67,8 +67,6 @@ _FIELD_WEIGHTS = {
     "open_loop": 2.4,
     "scoped": 2.2,
     "narrative_summary": 2.2,
-    "working_summary": 1.7,
-    "summary": 1.7,
 }
 _SELECTIVE_FIELDS = {"title", "topic", "entity", "open_loop", "execution"}
 

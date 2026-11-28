@@ -135,7 +135,7 @@ class EpisodeSearchTest(unittest.TestCase):
                 fields=(
                     EpisodeSearchField("topic", "联机模式"),
                     EpisodeSearchField(
-                        "working_summary",
+                        "narrative_summary",
                         "现在还不能进入联机模式，需要客户端能力升级",
                     ),
                 ),
@@ -297,8 +297,7 @@ class EpisodeSearchTest(unittest.TestCase):
             EpisodeSearchDocument(
                 episode_id="summary-only",
                 fields=(
-                    EpisodeSearchField("narrative_summary", "原来的方案保持不变"),
-                    EpisodeSearchField("working_summary", "整体方向不变"),
+                    EpisodeSearchField("narrative_summary", "原来的方案保持不变，整体方向不变"),
                 ),
                 last_activity_at=0,
                 messages=tuple(

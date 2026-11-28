@@ -82,14 +82,6 @@ class EpisodeRecordStore:
             ("created_at", "updated_at", "closed_at", "summary_abandoned_at"),
             self._timezone,
         )
-        episode["working_summary_claims"] = decode_stored_json(
-            episode.pop("working_summary_claims_json"),
-            entity="conversation_episode",
-            record_id=episode_id,
-            field="working_summary_claims_json",
-            expected_type=list,
-            fallback=[],
-        )
         episode["emotional_context"] = decode_stored_json(
             episode.pop("emotional_context_json"),
             entity="conversation_episode",
@@ -118,7 +110,7 @@ class EpisodeRecordStore:
             cue for cue in episode["recall_cues"] if isinstance(cue, dict)
         ]
         episode["recall_cues"] = cue_texts(episode["recall_cues"])
-        episode.pop("summary", None)
+        episode.pop("summary_evidence_json", None)
         for name in ("topics", "entities", "open_loops", "triggers"):
             episode[name] = json.loads(str(episode.pop(f"{name}_json")))
         return episode

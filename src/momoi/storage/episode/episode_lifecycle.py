@@ -65,7 +65,7 @@ class EpisodeLifecycleStore:
         )
         self._db.execute(
             """UPDATE conversation_episodes
-               SET working_summary='', working_summary_claims_json='[]',
+               SET summary_evidence_json='[]',
                    narrative_summary='', emotional_context_json='{}',
                    outcomes_json='[]', summarized_through_ordinal=0,
                    summary_claimed_at=NULL, summary_retry_at=NULL,

@@ -20,7 +20,7 @@ def response(indices, memory_indices=(), reflection_indices=()):
 def test_topic_selection_preserves_all_eight_and_model_order_without_evidence():
     rows = [dict(id=str(i), title='topic', narrative_summary='summary', topics=['topic'],
                  recall_cues=[{'text': 'cue', 'evidence_message_ids': [123]}],
-                 working_summary='PRIVATE RAW TEXT', matches=['PRIVATE RAW TEXT']) for i in range(8)]
+                 matches=['PRIVATE RAW TEXT']) for i in range(8)]
     store = SimpleNamespace(topic_conversation_time=lambda _: {'start': 'start', 'end': 'end'})
 
     async def complete(system, messages, tools, **kwargs):

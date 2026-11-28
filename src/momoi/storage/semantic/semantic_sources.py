@@ -36,8 +36,8 @@ class SemanticSourceStore:
                          JOIN messages AS m ON m.turn_id=et.turn_id
                          WHERE et.episode_id=e.id AND m.delivery_state='queued'
                      )
-                     AND (e.title<>'' OR e.working_summary<>'' OR e.narrative_summary<>''
-                          OR e.summary<>'' OR EXISTS (
+                     AND (e.title<>'' OR e.narrative_summary<>''
+                          OR EXISTS (
                               SELECT 1 FROM episode_turns AS et
                               JOIN messages AS m ON m.turn_id=et.turn_id
                               WHERE et.episode_id=e.id
@@ -66,8 +66,8 @@ class SemanticSourceStore:
                      JOIN messages AS m ON m.turn_id=et.turn_id
                      WHERE et.episode_id=e.id AND m.delivery_state='queued'
                  )
-                 AND (e.title<>'' OR e.working_summary<>'' OR e.narrative_summary<>''
-                      OR e.summary<>'' OR EXISTS (
+                 AND (e.title<>'' OR e.narrative_summary<>''
+                      OR EXISTS (
                           SELECT 1 FROM episode_turns AS et
                           JOIN messages AS m ON m.turn_id=et.turn_id
                           WHERE et.episode_id=e.id

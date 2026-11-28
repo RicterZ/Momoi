@@ -156,17 +156,6 @@ class EpisodeQueryStore:
                 else (
                     EpisodeSearchField("title", str(row["title"] or "")),
                     EpisodeSearchField(
-                        "working_summary", str(row["working_summary"] or "")
-                    ),
-                    EpisodeSearchField(
-                        "summary",
-                        (
-                            str(row["summary"] or "")
-                            if "summary" in row.keys()
-                            else ""
-                        ),
-                    ),
-                    EpisodeSearchField(
                         "narrative_summary",
                         str(row["narrative_summary"] or ""),
                     ),
@@ -212,8 +201,7 @@ class EpisodeQueryStore:
         documents = []
         for row in rows:
             fields = [EpisodeSearchField("title", row["title"]),
-                      EpisodeSearchField("narrative_summary", row["narrative_summary"]),
-                      EpisodeSearchField("summary", row["summary"])]
+                      EpisodeSearchField("narrative_summary", row["narrative_summary"])]
             for name, column in (("topic", "topics_json"), ("entity", "entities_json")):
                 fields.extend(EpisodeSearchField(name, str(value)) for value in json.loads(row[column] or "[]"))
             fields.extend(EpisodeSearchField("recall_cue", text) for text in stored_cue_texts(row["recall_cues_json"]))

@@ -594,16 +594,6 @@ class EpisodeAnnealingTest(unittest.IsolatedAsyncioTestCase):
             {
                 "id": "episode-1",
                 "title": "一次讨论",
-                "working_summary_claims": [
-                    {
-                        "message_id": 7,
-                        "turn_id": "turn-old",
-                        "ordinal": 1,
-                        "role": "user",
-                        "delivery_state": "received",
-                        "quote": "原有结论 <保持原样>",
-                    }
-                ],
             },
             [
                 {
@@ -616,6 +606,14 @@ class EpisodeAnnealingTest(unittest.IsolatedAsyncioTestCase):
                     "content": raw,
                 }
             ],
+            [{
+                "message_id": 7,
+                "turn_id": "turn-old",
+                "ordinal": 1,
+                "role": "user",
+                "delivery_state": "received",
+                "quote": "原有结论 <保持原样>",
+            }],
         )
 
         self.assertIn("<previous_verified_claims>\nClaim 1", prompt)
@@ -746,7 +744,7 @@ class EpisodeAnnealingTest(unittest.IsolatedAsyncioTestCase):
             daemon.store.release_episode_annealing("closed-empty", failed=False)
             daemon.store.close()
 
-    async def test_old_episode_prefix_progressively_merges_into_working_summary(
+    async def test_old_episode_prefix_progressively_reuses_raw_evidence(
         self,
     ) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -806,10 +804,7 @@ class EpisodeAnnealingTest(unittest.IsolatedAsyncioTestCase):
 
             episode = daemon.store.episode("episode-main")
             self.assertEqual(episode["summarized_through_ordinal"], 3)
-            self.assertEqual(
-                episode["working_summary"],
-                '- [source OWNER turn=turn-1 ordinal=1] "第1轮"',
-            )
+            self.assertNotIn("working_summary", episode)
             self.assertEqual(
                 {
                     item["ordinal"]
@@ -850,7 +845,8 @@ class EpisodeAnnealingTest(unittest.IsolatedAsyncioTestCase):
             context = assemble_main_context(daemon.store, retrieval, 10000)[
                 "episodes"
             ]
-            self.assertIn("source OWNER turn=turn-1 ordinal=1", context)
+            self.assertIn("<summary></summary>", context)
+            self.assertNotIn("source OWNER turn=turn-1 ordinal=1", context)
             self.assertNotIn("第4轮主人消息", context)
             self.assertNotIn("第1轮主人消息", context)
 
@@ -859,11 +855,6 @@ class EpisodeAnnealingTest(unittest.IsolatedAsyncioTestCase):
             await daemon._anneal_episode_history("turn-9")
             episode = daemon.store.episode("episode-main")
             self.assertEqual(episode["summarized_through_ordinal"], 7)
-            self.assertEqual(
-                episode["working_summary"],
-                '- [source OWNER turn=turn-1 ordinal=1] "第1轮"\n'
-                '- [source OWNER turn=turn-4 ordinal=4] "第4轮"',
-            )
             self.assertEqual(
                 annealing_items(
                     provider.prompts[1], "previous_verified_claims", "Claim"
@@ -1027,7 +1018,7 @@ class EpisodeAnnealingTest(unittest.IsolatedAsyncioTestCase):
             with self.assertRaisesRegex(RuntimeError, "does not match raw history"):
                 await daemon._anneal_episode_history("turn-5")
             episode = daemon.store.episode("episode-main")
-            self.assertEqual(episode["working_summary"], "")
+            self.assertEqual(episode["narrative_summary"], "")
             self.assertEqual(episode["summarized_through_ordinal"], 0)
             self.assertEqual(episode["summary_failure_count"], 1)
             self.assertIsNone(episode["summary_abandoned_at"])

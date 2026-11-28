@@ -107,12 +107,12 @@ def _exact_content_block(label: str, content: object) -> list[str]:
 
 
 def render_episode_annealing_request(
-    episode: Mapping[str, object], messages: Sequence[Mapping[str, object]]
+    episode: Mapping[str, object], messages: Sequence[Mapping[str, object]],
+    claims: Sequence[Mapping[str, object]] = (),
 ) -> str:
     """Render raw evidence without escaping or altering quoteable source text."""
 
     claim_blocks: list[str] = []
-    claims = episode.get("working_summary_claims")
     if isinstance(claims, Sequence) and not isinstance(claims, (str, bytes)):
         for number, claim in enumerate(claims, 1):
             if not isinstance(claim, Mapping):
