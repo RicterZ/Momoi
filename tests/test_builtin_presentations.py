@@ -85,8 +85,18 @@ def test_file_projection_preserves_exact_text_hash_and_resume_offsets(tmp_path):
     assert (shown['start_line'], shown['end_line']) == (1, 200)
     assert shown['sha256'] == raw['sha256']
     fitted = json.loads(ToolResultFitter().fit(json.dumps(shown), 700))
-    resumed = tools._read_file({'path': 'note', 'content_offset': fitted['next_content_offset']})
-    assert fitted['content'] + ''.join(item['text'] for item in resumed['lines']) == path.read_text()
+    content = fitted['content']
+    next_offset = fitted['next_content_offset']
+    assert 0 < next_offset == len(content) < raw['next_content_offset']
+    while next_offset is not None:
+        resumed = tools._read_file({'path': 'note', 'content_offset': next_offset})
+        page = ''.join(item['text'] for item in resumed['lines'])
+        assert page
+        content += page
+        next_offset = resumed['next_content_offset']
+        if next_offset is not None:
+            assert next_offset == len(content)
+    assert content == path.read_text()
     assert fitted['end_line'] <= 200
     assert snapshots.historical_payload(shown['result_ref'])['lines'] == raw['lines']
 
