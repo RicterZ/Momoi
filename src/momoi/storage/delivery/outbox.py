@@ -76,6 +76,7 @@ class OutboxStore:
             receipt = payload.get('_delivery_receipt') or {}
             deliveries.append({
                 'outbox_id': row['id'], 'kind': row['kind'],
+                **({'text': row['text']} if row['state'] == 'sent' else {}),
                 'state': ('uncertain' if row['state'] != 'sent' and
                           (row['possible_duplicate'] or row['state'] == 'sending')
                           else row['state']),

@@ -5,6 +5,7 @@ from zoneinfo import ZoneInfo
 import json
 from xml.sax.saxutils import escape
 
+from ...channel import strip_media_annotations
 from ...integrations.request_context import model_request
 from ...observability.context import log_context, new_trace_id, current_log_context
 from ...memory.text import estimate_tokens
@@ -27,7 +28,7 @@ def response_text(content):
 
 
 def _finalize_bubbles(text, *, attachments, mode, channel, quote_id):
-    bubbles = [part.strip() for part in text.split("\n\n") if part.strip()]
+    bubbles = [part for part in (strip_media_annotations(part) for part in text.split("\n\n")) if part]
     sources = {
         str(segment.get("data", {}).get("file"))
         for attachment in attachments or []

@@ -17,6 +17,18 @@ _MEDIA_TYPES = {"image", "file", "video", "audio", "record"}
 # OneBot gateways can attach a caption to images, but file/video/audio drop sibling
 # text if they share one send_private_msg. Keep those media types alone.
 _EXCLUSIVE_MEDIA_TYPES = {"file", "video", "audio", "record"}
+# Lines rendered by channel parsers (`[QQ image: ...]`) and `render_channel_message`
+# (`[image: {...}]`) describe media in transcripts; they are never spoken words.
+_MEDIA_ANNOTATION_LINE = re.compile(
+    r"^\[(?:QQ [a-z]+[ :\]]|(?:%s): \{|forwarded message).*\]$" % "|".join(sorted(_MEDIA_TYPES))
+)
+
+
+def strip_media_annotations(text: str) -> str:
+    """Drop whole lines that are transcript media annotations rather than speech."""
+    return "\n".join(
+        line for line in text.split("\n") if not _MEDIA_ANNOTATION_LINE.match(line.strip())
+    ).strip()
 
 
 class ChannelError(RuntimeError):

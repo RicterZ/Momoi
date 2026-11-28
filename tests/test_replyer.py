@@ -61,6 +61,16 @@ def test_finalize_bubbles_filters_attachments_before_poke_validation_and_quote()
                          channel=SimpleNamespace(), quote_id='123')
 
 
+def test_finalize_bubbles_drops_transcript_media_annotations():
+    from momoi.runtime.agent.replyer import _finalize_bubbles
+
+    text = ('[QQ image: description=[图片: GIF] source=embedded]\n原视频只有 2.5 秒\n\n'
+            '[image: {"file":"/tmp/a.gif"}]\n\n[QQ sticker id=1 description=[哭]]\n\n'
+            '[forwarded message]\n\n[注意] 这句保留')
+    assert _finalize_bubbles(text, attachments=None, mode='text', channel=SimpleNamespace(),
+                             quote_id=None) == ['原视频只有 2.5 秒', '[注意] 这句保留']
+
+
 @pytest.mark.parametrize('channel_name, failed, paused', [
     ('onebot', False, False), ('dashboard', False, False),
     ('onebot', True, False), ('onebot', False, True),

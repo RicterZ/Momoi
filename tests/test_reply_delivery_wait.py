@@ -144,6 +144,7 @@ def test_partial_media_failure_receipt_distinguishes_literal_text(tmp_path):
         assert result['state'] == 'failed' and result['ok'] is False
         assert result['bubbles'] == ['[image: this is literal text]']
         assert result['deliveries'][0]['segment_types'] == ['text']
+        assert result['deliveries'][0]['text'] == '[image: this is literal text]'
         assert result['deliveries'][1] == {
             'outbox_id': attachment.id, 'kind': 'message', 'state': 'failed',
             'segment_types': ['text', 'file'], 'error': 'attachment rejected',
