@@ -37,6 +37,7 @@ def _episode_search_text(episode: dict[str, object]) -> str:
         for name in (
             "title",
             "narrative_summary",
+            "working_summary",
             "topics",
             "entities",
             "open_loops",
@@ -64,6 +65,9 @@ def _episode_summary(episode: dict[str, object]) -> tuple[str, str]:
     narrative = str(episode.get("narrative_summary") or "")
     if narrative:
         return narrative, "narrative"
+    claims = episode.get("working_summary_claims")
+    if isinstance(claims, list) and claims:
+        return str(episode.get("working_summary") or ""), "extractive"
     return "", "empty"
 
 

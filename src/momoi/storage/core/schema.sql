@@ -260,7 +260,8 @@ CREATE TABLE IF NOT EXISTS conversation_episodes (
     status TEXT NOT NULL DEFAULT 'open'
         CHECK (status IN ('open', 'closing', 'closed')),
     title TEXT NOT NULL,
-    summary_evidence_json TEXT NOT NULL DEFAULT '[]',
+    working_summary TEXT NOT NULL DEFAULT '',
+    working_summary_claims_json TEXT NOT NULL DEFAULT '[]',
     narrative_summary TEXT NOT NULL DEFAULT '',
     emotional_context_json TEXT NOT NULL DEFAULT '{}',
     recall_cues_json TEXT NOT NULL DEFAULT '[]',
@@ -269,6 +270,7 @@ CREATE TABLE IF NOT EXISTS conversation_episodes (
     outcomes_json TEXT NOT NULL DEFAULT '[]',
     summarized_through_ordinal INTEGER NOT NULL DEFAULT 0
         CHECK (summarized_through_ordinal >= 0),
+    summary TEXT NOT NULL DEFAULT '',
     topics_json TEXT NOT NULL DEFAULT '[]',
     entities_json TEXT NOT NULL DEFAULT '[]',
     open_loops_json TEXT NOT NULL DEFAULT '[]',
@@ -568,7 +570,7 @@ AFTER INSERT ON conversation_episodes BEGIN
 END;
 DROP TRIGGER IF EXISTS semantic_episodes_update;
 CREATE TRIGGER semantic_episodes_update
-AFTER UPDATE OF status, title, narrative_summary,
+AFTER UPDATE OF status, title, working_summary, narrative_summary,
                 outcomes_json, recall_cues_json, summarized_through_ordinal,
                 topics_json, entities_json, open_loops_json
 ON conversation_episodes BEGIN

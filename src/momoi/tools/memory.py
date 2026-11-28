@@ -14,6 +14,7 @@ from ..models import (
     speaker_label,
 )
 from ..memory.metadata import WORKER_SCOPE
+from ..memory.retrieval.sparse import SearchBackend, search_expression
 from ..storage import Store
 from ..memory.text import truncate_tokens
 from ..storage.episode.episode_ranking import EpisodeRecallQuery
@@ -26,6 +27,55 @@ from .validation import validate_tool_arguments
 
 logger = logging.getLogger(__name__)
 _EPISODE_SEARCH_SUMMARY_TOKENS = 300
+
+
+def _episode_claim_excerpt(
+    episode: dict[str, object], query: str, search_backend: SearchBackend
+) -> str:
+    claims = episode.get("working_summary_claims")
+    if not isinstance(claims, list):
+        return ""
+    matched_ids = {
+        int(match["id"])
+        for match in episode.get("matches", [])
+        if isinstance(match, dict) and isinstance(match.get("id"), int)
+    }
+    ranked = []
+    for index, claim in enumerate(claims):
+        if not isinstance(claim, dict) or not str(claim.get("quote") or "").strip():
+            continue
+        match = (
+            None
+            if not query.strip()
+            else search_expression(query, (str(claim["quote"]),), search_backend)
+        )
+        ranked.append(
+            (
+                int(claim.get("message_id") in matched_ids),
+                match.score if match else 0.0,
+                int(claim.get("role") == "user"),
+                index,
+                claim,
+            )
+        )
+    if not ranked:
+        return ""
+    if query.strip():
+        ranked.sort(key=lambda item: item[:4], reverse=True)
+    else:
+        ranked = ranked[-4:]
+    lines = []
+    for _, _, _, _, claim in ranked:
+        role = speaker_label(claim.get("role"))
+        lines.append(
+            f"- [{role} ordinal={claim.get('ordinal')}] "
+            f"{json.dumps(str(claim['quote']), ensure_ascii=False)}"
+        )
+        excerpt = truncate_tokens("\n".join(lines), _EPISODE_SEARCH_SUMMARY_TOKENS)
+        if excerpt != "\n".join(lines):
+            lines.pop()
+            break
+    return truncate_tokens("\n".join(lines), _EPISODE_SEARCH_SUMMARY_TOKENS)
 
 
 def _episode_match_excerpt(episode: dict[str, object]) -> str:
@@ -251,12 +301,17 @@ class MemoryTools:
         results = results[:limit]
         compact = []
         for episode in results:
+            claims = episode.get("working_summary_claims")
             time_scoped = window.get("kind") != "all"
             if time_scoped:
                 summary = _episode_match_excerpt(episode)
             else:
                 summary = str(episode.get("narrative_summary") or "")
-            if summary:
+            if not time_scoped and not summary:
+                summary = _episode_claim_excerpt(
+                    episode, query, self.store.search_backend
+                )
+            elif summary:
                 summary = truncate_tokens(summary, _EPISODE_SEARCH_SUMMARY_TOKENS)
             compact.append(
                 {
@@ -271,6 +326,8 @@ class MemoryTools:
                         if time_scoped and summary
                         else "narrative"
                         if episode.get("narrative_summary") and not time_scoped
+                        else "extractive"
+                        if isinstance(claims, list) and claims and not time_scoped
                         else "empty"
                     ),
                     "topics": [] if time_scoped else episode["topics"],

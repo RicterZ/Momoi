@@ -161,6 +161,7 @@ def _dashboard_recall(store: Store, turn_id: str) -> dict[str, object] | None:
                 "cues": cue_snapshots.get(episode_id, selected.get("recall_cues", [])),
                 "summary": str(
                     episode.get("narrative_summary")
+                    or episode.get("working_summary")
                     or ""
                 ),
             }

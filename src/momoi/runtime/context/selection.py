@@ -122,7 +122,7 @@ async def select_topics(provider, store, request, queries, candidates, *, memory
                               for q in queries],
         "candidates": [{
             "index": i, "title": row["title"],
-            "summary": row.get("narrative_summary") or "",
+            "summary": row.get("narrative_summary") or row.get("summary") or "",
             "execution_evidence": str(row.get("execution_evidence") or ""),
             "topics": row.get("topics") or [],
             "cues": cue_texts(row.get("recall_cues")),

@@ -261,8 +261,8 @@ def test_episode_timeline_selects_same_period_without_extracts(daemon):
         with daemon.store._db:
             daemon.store._db.execute(
                 "UPDATE conversation_episodes SET created_at=?, updated_at=?, "
-                "narrative_summary=? WHERE id=?",
-                (created, updated, f"summary:{name}", name),
+                "narrative_summary=?, working_summary=? WHERE id=?",
+                (created, updated, f"summary:{name}", "verbatim-chat-extract", name),
             )
     daemon.store.link_turn_to_episode("linked", "linked-turn")
     timeline = daemon.store.reflection_source("2026-09-08", at="04:30")["episode_timeline"]
@@ -271,6 +271,7 @@ def test_episode_timeline_selects_same_period_without_extracts(daemon):
         assert f"summary:{name}" in timeline
     for name in ["before", "after"]:
         assert f"id={name} " not in timeline
+    assert "verbatim-chat-extract" not in timeline
     assert "linked-turn完成项目" not in timeline
 
 

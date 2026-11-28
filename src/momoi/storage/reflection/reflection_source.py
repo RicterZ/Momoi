@@ -41,6 +41,7 @@ class ReflectionSourceStore:
             ),
         ).fetchall()
         for row in episode_rows:
+            # working_summary contains verbatim evidence quotes, not a narrative.
             summary = str(row["narrative_summary"] or "").strip()
             topics = _reflection_json(
                 row["topics_json"], [], record_id=row["id"], field="topics_json"

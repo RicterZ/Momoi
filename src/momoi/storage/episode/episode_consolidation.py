@@ -379,7 +379,7 @@ class EpisodeConsolidationStore:
                     decision["open_loops"], "open loops", 8, 500
                 )
                 title = str(decision["title"]).strip()
-                if not title or len(title) > 40:
+                if not title or len(title) > 200:
                     raise ValueError("invalid consolidation title")
                 if action == "continue":
                     episode_id = str(decision["episode_id"])

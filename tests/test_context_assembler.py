@@ -1136,7 +1136,8 @@ class ContextAssemblerTest(unittest.TestCase):
             )
             store._db.execute(
                 """UPDATE conversation_episodes
-                   SET summarized_through_ordinal=1
+                   SET working_summary='曾经谈过一个暗号',
+                       summarized_through_ordinal=1
                    WHERE id='long-match'"""
             )
             store._db.commit()
@@ -1262,7 +1263,8 @@ class ContextAssemblerTest(unittest.TestCase):
             )
             store._db.execute(
                 """UPDATE conversation_episodes
-                   SET summarized_through_ordinal=1
+                   SET working_summary='聊过家中物品的位置',
+                       summarized_through_ordinal=1
                    WHERE id='episode-old'"""
             )
 
@@ -1420,13 +1422,13 @@ class ContextAssemblerTest(unittest.TestCase):
             )
             store._db.execute(
                 """UPDATE conversation_episodes
-                   SET status='closed', narrative_summary='较早的项目邮件仍在等待', closed_at=?
+                   SET status='closed', summary='较早的项目邮件仍在等待', closed_at=?
                    WHERE id='episode-mail-history'""",
                 (now,),
             )
             store._db.execute(
                 """UPDATE conversation_episodes
-                   SET status='closed', narrative_summary='最近聊过微博上的猫', closed_at=?
+                   SET status='closed', summary='最近聊过微博上的猫', closed_at=?
                    WHERE id='episode-social-history'""",
                 (now,),
             )
@@ -1488,12 +1490,12 @@ class ContextAssemblerTest(unittest.TestCase):
                 ["goal-mail", "goal-social"],
             )
             rendered = "\n".join(value for value in assembled.values() if isinstance(value, str))
-            self.assertIn("较早的项目邮件仍在等待", rendered)
+            self.assertNotIn("较早的项目邮件仍在等待", rendered)
             self.assertNotIn("项目邮件关系到当前合作", rendered)
             self.assertIn("goal-mail", rendered)
             self.assertIn("goal-social", rendered)
             autonomous = recall_episode_context(store, "项目邮件", 3, 2000)
-            self.assertIn("较早的项目邮件仍在等待", autonomous)
+            self.assertNotIn("较早的项目邮件仍在等待", autonomous)
             self.assertIn('<summary></summary>', autonomous)
             self.assertNotIn("最近聊过微博上的猫", autonomous)
             bounded_tail = store.episode_messages("episode-mail", 5)

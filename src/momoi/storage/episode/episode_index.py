@@ -184,6 +184,7 @@ class EpisodeIndexStore:
         self._index_episode_terms(
             episode_id,
             episode["title"],
+            episode["working_summary"],
             episode["narrative_summary"],
             episode["emotional_context"],
             episode["outcomes"],

@@ -61,43 +61,26 @@ def test_reflection_preserves_delivery_and_owner_evidence(tmp_path):
 def test_speaker_migration_changes_metadata_not_names_or_quotes(tmp_path):
     path = tmp_path / "momoi.sqlite3"
     store = Store(path)
-    title = "老师和桃井讨论 MOMOI" * 5
-    episode_id = store.create_episode(title)["id"]
-    legacy_id = store.create_episode("只有旧摘要")["id"]
-    store.begin_turn("turn", "owner", ["event"])
-    store.link_turn_to_episode(episode_id, "turn")
-    quote = "优香说桃井也在使用 MOMOI"
+    episode_id = store.create_episode("老师和桃井讨论 MOMOI")["id"]
+    claim = {"role": "assistant", "delivery_state": "internal", "turn_id": "turn",
+             "ordinal": 1, "quote": "优香说桃井也在使用 MOMOI"}
+    raw_claims = json.dumps([claim], ensure_ascii=False)
     with store._db:
-        message_id = store._db.execute(
-            "INSERT INTO messages(turn_id,role,content,created_at,delivery_state,source_event_ids_json) "
-            "VALUES ('turn','assistant',?,0,'internal','[]')",
-            ("前缀" + quote + "后缀",),
-        ).lastrowid
-        claim = {"message_id": message_id, "role": "assistant", "delivery_state": "internal",
-                 "turn_id": "turn", "ordinal": 1, "quote": quote}
-        store._db.execute("ALTER TABLE conversation_episodes ADD COLUMN working_summary TEXT")
-        store._db.execute("ALTER TABLE conversation_episodes ADD COLUMN working_summary_claims_json TEXT")
-        store._db.execute("ALTER TABLE conversation_episodes ADD COLUMN summary TEXT")
         store._db.execute(
             "UPDATE conversation_episodes SET working_summary=?,working_summary_claims_json=?,"
-            "emotional_context_json=?,narrative_summary=?,summary=? WHERE id=?",
-            ("old generated framing", json.dumps([claim], ensure_ascii=False),
-             '{"owner":"开心","momoi":"配合","tone":"轻松"}',
-             "桃井是对话提到的人", "已有新版时保留新版", episode_id),
+            "emotional_context_json=?,narrative_summary=? WHERE id=?",
+            ("old generated framing", raw_claims, '{"owner":"开心","momoi":"配合","tone":"轻松"}',
+             "桃井是对话提到的人", episode_id),
         )
-        store._db.execute("UPDATE conversation_episodes SET summary='迁移旧摘要' WHERE id=?", (legacy_id,))
-        store._db.execute("PRAGMA user_version=6")
+        store._db.execute(f"PRAGMA user_version={6}")
     store.close()
     migrated = Store(path)
     try:
         episode = migrated.episode(episode_id)
-        assert episode["title"] == title
+        assert episode["title"] == "老师和桃井讨论 MOMOI"
         assert episode["narrative_summary"] == "桃井是对话提到的人"
-        assert migrated.episode(legacy_id)["narrative_summary"] == "迁移旧摘要"
-        row = migrated._db.execute("SELECT * FROM conversation_episodes WHERE id=?", (episode_id,)).fetchone()
-        assert not {"summary", "working_summary", "working_summary_claims_json"} & set(row.keys())
-        assert json.loads(row["summary_evidence_json"]) == [[message_id, 2, 2 + len(quote)]]
-        assert migrated._episode_summary_evidence(row) == [claim]
+        assert episode["working_summary_claims"] == [claim]
+        assert episode["working_summary"] == render_verified_claims([claim])
         assert episode["emotional_context"] == {"owner": "开心", "assistant": "配合", "tone": "轻松"}
     finally:
         migrated.close()

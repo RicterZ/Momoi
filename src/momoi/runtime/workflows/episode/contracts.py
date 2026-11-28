@@ -5,13 +5,6 @@ from ....memory.metadata import EPISODE_TRIGGER_INPUT_SCHEMA
 from .cue_contract import CUE_ARCHIVE_CONTRACT
 
 
-_TITLE_SCHEMA: dict[str, Any] = {
-    "type": "string",
-    "minLength": 1,
-    "maxLength": 40,
-    "description": "用于辨认话题的短标题。",
-}
-
 _TURN_IDS_SCHEMA: dict[str, Any] = {
     "type": "array",
     "minItems": 1,
@@ -55,7 +48,7 @@ _CONTINUE_SCHEMA: dict[str, Any] = {
     "properties": {
         "action": {"type": "string", "enum": ["continue"]},
         "episode_id": {"type": "string", "minLength": 1},
-        "title": _TITLE_SCHEMA,
+        "title": {"type": "string", "minLength": 1, "maxLength": 200},
         "turn_ids": _TURN_IDS_SCHEMA,
         "topics": _TOPICS_SCHEMA,
         "entities": _TAGS_SCHEMA,
@@ -80,7 +73,7 @@ _NEW_SCHEMA: dict[str, Any] = {
             "type": "string",
             "pattern": "^[a-z0-9][a-z0-9_-]{0,39}$",
         },
-        "title": _TITLE_SCHEMA,
+        "title": {"type": "string", "minLength": 1, "maxLength": 200},
         "turn_ids": _TURN_IDS_SCHEMA,
         "topics": _TOPICS_SCHEMA,
         "entities": _TAGS_SCHEMA,

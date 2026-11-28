@@ -29,6 +29,7 @@ from momoi.runtime import (
 )
 from momoi.memory.retrieval.models import MemoryRecallQuery
 from momoi.storage import Store
+from momoi.memory.text import estimate_tokens
 from momoi.storage.core.scheduling import next_schedule_at, normalize_schedule
 
 
@@ -459,26 +460,59 @@ class StorageMemoryTest(unittest.TestCase):
             )
             store.close()
 
-    def test_episode_search_finds_original_message_without_summary(self) -> None:
+    def test_episode_search_returns_compact_relevant_claims(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             store = Store(Path(directory) / "momoi.sqlite3")
             store.create_episode("长期项目", episode_id="project")
             turn_id = "project-turn"
             store.begin_turn(turn_id, "owner", [turn_id])
             with store._db:
-                store._db.execute(
+                message_id = store._db.execute(
                     """INSERT INTO messages
                        (turn_id, role, content, created_at,
                         source_event_ids_json, delivery_state)
                        VALUES (?, 'assistant', ?, 100, '[]', 'internal')""",
                     (turn_id, "紫罗兰钥匙放在书架顶层"),
-                )
+                ).lastrowid
                 store._db.execute(
                     """UPDATE turns SET state='completed', updated_at=100
                        WHERE id=?""",
                     (turn_id,),
                 )
             store.link_turn_to_episode("project", turn_id)
+            claims = [
+                {
+                    "message_id": int(message_id),
+                    "turn_id": turn_id,
+                    "ordinal": 1,
+                    "role": "assistant",
+                    "delivery_state": "internal",
+                    "quote": "紫罗兰钥匙放在书架顶层",
+                },
+                *[
+                    {
+                        "message_id": int(message_id),
+                        "turn_id": turn_id,
+                        "ordinal": 1,
+                        "role": "assistant",
+                        "delivery_state": "internal",
+                        "quote": "无关背景" + str(index),
+                    }
+                    for index in range(30)
+                ],
+            ]
+            with store._db:
+                store._db.execute(
+                    """UPDATE conversation_episodes
+                       SET working_summary=?, working_summary_claims_json=?
+                       WHERE id='project'""",
+                    (
+                        "很长的旧摘要" * 1000,
+                        json.dumps(claims, ensure_ascii=False),
+                    ),
+                )
+                store._reindex_episode_terms("project")
+
             result = MemoryTools(store).execute(
                 ToolCall(
                     "search",
@@ -494,8 +528,8 @@ class StorageMemoryTest(unittest.TestCase):
             self.assertTrue(result["ok"])
             self.assertEqual(result["count"], 1)
             summary = result["results"][0]["summary"]
-            self.assertEqual(summary, "")
-            self.assertEqual(result["results"][0]["summary_quality"], "empty")
+            self.assertIn("紫罗兰钥匙放在书架顶层", summary)
+            self.assertLessEqual(estimate_tokens(summary), 300)
             self.assertNotIn("content", result["results"][0]["matches"][0])
             store.close()
 
@@ -715,19 +749,6 @@ class StorageMemoryTest(unittest.TestCase):
             self.assertEqual(store.episode("lunch")["topics"], ["食堂午餐", "摄入目标"])
             store.commit_turn([], "更多记录", AgentReply([]), turn_id="invalid-lunch-turn")
             decision["turn_ids"] = ["invalid-lunch-turn"]
-            validator = Draft202012Validator(schema)
-            valid_title = "饭" * 40
-            long_title = valid_title + "饭"
-            self.assertTrue(validator.is_valid(
-                {"decisions": [{**decision, "title": valid_title, "turn_ids": ["T-1"]}]}
-            ))
-            self.assertFalse(validator.is_valid(
-                {"decisions": [{**decision, "title": long_title, "turn_ids": ["T-1"]}]}
-            ))
-            with self.assertRaisesRegex(ValueError, "invalid consolidation title"):
-                store.apply_episode_consolidation(
-                    ["invalid-lunch-turn"], [{**decision, "title": long_title}], ["lunch"]
-                )
             decision["topics"] = [f"标签{i}" for i in range(6)]
             self.assertFalse(Draft202012Validator(schema).is_valid(
                 {"decisions": [{**decision, "turn_ids": ["T-1"]}]}
@@ -1328,7 +1349,7 @@ class StorageMemoryTest(unittest.TestCase):
             with store._db:
                 store._db.execute(
                     """UPDATE conversation_episodes
-                       SET summary_evidence_json='[[1,0,3]]',
+                       SET working_summary='old', working_summary_claims_json='[{}]',
                            narrative_summary='old narrative',
                            emotional_context_json='{"tone":"old"}',
                            outcomes_json='["old"]',
@@ -1363,9 +1384,8 @@ class StorageMemoryTest(unittest.TestCase):
                 [("earlier", 1), ("later", 2)],
             )
             episode = store.episode("playing-game")
-            self.assertEqual(store._db.execute(
-                "SELECT summary_evidence_json FROM conversation_episodes WHERE id='playing-game'"
-            ).fetchone()[0], "[]")
+            self.assertEqual(episode["working_summary"], "")
+            self.assertEqual(episode["working_summary_claims"], [])
             self.assertEqual(episode["narrative_summary"], "")
             self.assertEqual(episode["emotional_context"], {})
             self.assertEqual(episode["outcomes"], [])
@@ -1762,19 +1782,16 @@ class StorageMemoryTest(unittest.TestCase):
             with store._db:
                 store._db.execute(
                     """UPDATE conversation_episodes
-                       SET summary_evidence_json='not-json'
+                       SET working_summary_claims_json='not-json'
                        WHERE id='corrupt-episode'"""
                 )
-            row = store._db.execute(
-                "SELECT * FROM conversation_episodes WHERE id='corrupt-episode'"
-            ).fetchone()
             with self.assertLogs("momoi.storage.core.integrity", level="ERROR") as logs:
-                evidence = store._episode_summary_evidence(row)
-            self.assertEqual(evidence, [])
+                episode = store.episode("corrupt-episode")
+            self.assertEqual(episode["working_summary_claims"], [])
             self.assertEqual(logs.records[0].momoi_event, "storage_integrity_error")
             self.assertEqual(
                 logs.records[0].momoi_fields["field"],
-                "summary_evidence_json",
+                "working_summary_claims_json",
             )
 
             store.close()
