@@ -1,27 +1,29 @@
 import { useMemo } from "react";
 import { MemoryTriggerTags } from "./MemoryMetadata.jsx";
 
-const RELATION_LABELS = { follows_up: "后续", followed_by: "被后续", revises: "修订", revised_by: "被修订", context: "背景" };
+const RELATION_LABELS = { context: "背景", follows_up: "后续", followed_by: "后续" };
 
-function episodeEntry(record, label) {
+function episodeEntry(record, titles) {
+  const related = (record.relations || []).concat(
+    (record.supplements || []).map(child => ({ ...child, relation: "followed_by" })),
+  );
   return {
-    source: "triggered_episodes", label, id: record.id, episode: true,
+    source: "triggered_episodes", id: record.id, episode: true,
+    label: record.source === "reply" ? "回复触发话题" : "触发话题",
     content: record.title,
-    notes: [
-      ...(record.summary ? [{ label: "摘要", text: record.summary }] : []),
-      ...(record.relations || []).map(pointer => ({
-        label: RELATION_LABELS[pointer.relation] || pointer.relation,
-        text: pointer.title ? `${pointer.title}（${pointer.id}）` : pointer.id,
-      })),
-      ...(record.supplements || []).map(child => ({ label: "补充话题", text: child.title ? `${child.title}（${child.id}）` : child.id })),
-    ],
+    notes: Object.entries(RELATION_LABELS).flatMap(([relation, label]) => related
+      .filter(pointer => pointer.relation === relation)
+      .map(pointer => ({ label, text: pointer.title || titles.get(pointer.id) }))
+      .filter(note => note.text)),
     triggers: [],
   };
 }
 
 export function memoryEntries(snapshot) {
-  const episodes = (Array.isArray(snapshot?.triggered_episodes) ? snapshot.triggered_episodes : [])
-    .map(record => episodeEntry(record, record.source === "reply" ? "回复触发话题" : "触发话题"));
+  const records = Array.isArray(snapshot?.triggered_episodes) ? snapshot.triggered_episodes : [];
+  const titles = new Map(records.flatMap(record => [record, ...(record.supplements || [])])
+    .map(record => [record.id, record.title]));
+  const episodes = records.map(record => episodeEntry(record, titles));
   return [["triggered_memories", "触发词"], ["scoped_memories", "领域"]].flatMap(([source, label]) => {
     const raw = snapshot?.[source]?.trim();
     if (!raw) return [];
@@ -54,7 +56,7 @@ export default function TrajectoryMemories({ snapshot, seen }) {
             <li className="trajectory-memory" key={`${entry.source}-${entry.id || index}-${index}`}>
               <div className="trajectory-memory-head">
                 <span className={`trajectory-memory-source is-${entry.source}`}>{entry.label}</span>
-                {entry.id && <code aria-label={`${entry.episode ? "话题" : "记忆"}编号 ${entry.id}`}>{entry.episode ? entry.id : `#${entry.id}`}</code>}
+                {!entry.episode && entry.id && <code aria-label={`记忆编号 ${entry.id}`}>#{entry.id}</code>}
               </div>
               {entry.content ? <p className="trajectory-memory-content">{entry.content}</p> : <p>此条内容暂时无法显示。</p>}
               {!!entry.notes?.length && <dl className="trajectory-memory-notes">
