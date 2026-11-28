@@ -85,12 +85,12 @@ class MemoryVerificationStore:
 
     def _episode_record(self, episode_id, relation):
         row = self._db.execute(
-            'SELECT id, title, narrative_summary, summary, created_at FROM conversation_episodes WHERE id=?',
+            'SELECT id, title, narrative_summary, created_at FROM conversation_episodes WHERE id=?',
             (episode_id,),
         ).fetchone()
         return {'id': f"episode:{row['id']}", 'relation': relation, 'title': row['title'],
                 'at': self.context_timestamp(row['created_at']),
-                'summary': (row['narrative_summary'] or row['summary'] or '')[:600],
+                'summary': (row['narrative_summary'] or '')[:600],
                 'messages': self._episode_messages(row['id'])}
 
     def memory_verification_episodes(self, event_ids):

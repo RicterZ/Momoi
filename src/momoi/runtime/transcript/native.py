@@ -17,8 +17,8 @@ def render_exchanges(
     exchanges = deepcopy(list(exchanges))
     project_dialogue(exchanges, timezone=timezone, has_speech=has_speech, mark_silence=mark_silence)
     historical_results(exchanges, history_format=history_format, result_store=result_store)
-    # A reply's reference is one-shot material for the Replyer; the delivered
-    # bubbles record what was said. Replaying it teaches later turns to copy it.
+    # Journals predating the intent-only reply contract still carry reference;
+    # replaying it would invite calls against the current schema.
     for exchange in exchanges:
         content = exchange.get("content")
         for block in content if isinstance(content, list) else ():

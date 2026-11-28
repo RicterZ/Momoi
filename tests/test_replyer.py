@@ -93,7 +93,7 @@ def test_replyer_poke_tool_is_fixed_and_executes_only_on_qq(tmp_path, channel_na
 
     try:
         replyer = Replyer(config, store, SimpleNamespace(complete=complete))
-        assert asyncio.run(replyer.generate(ToolCall('reply', 'reply', {'intent': 'test', 'reference': '', 'mode': mode}), request)) == ['你好']
+        assert asyncio.run(replyer.generate(ToolCall('reply', 'reply', {'intent': 'test', 'mode': mode}), request)) == ['你好']
         assert poke.await_count == 2 * int(channel_name == 'onebot' and not paused)
         assert store.reply_action_bubbles('poke-turn', 'reply') == ['[动作：戳一戳]'] * (2 * int(channel_name == 'onebot' and not paused and not failed))
         if channel_name == 'onebot' and not paused:
@@ -127,7 +127,7 @@ def test_replyer_history_keeps_interaction_tool_calls(tmp_path):
 
     try:
         asyncio.run(Replyer(config, store, SimpleNamespace(complete=complete)).generate(
-            ToolCall('reply', 'reply', {'intent': 'x', 'reference': ''}), request))
+            ToolCall('reply', 'reply', {'intent': 'x'}), request))
         roles = [(m['role'], m['content'] if isinstance(m['content'], str) else m['content'][0]['type'])
                  for m in seen[1:]]
         assert roles[0][0] == 'user' and '只戳我一下' in roles[0][1]
@@ -190,7 +190,7 @@ def test_replyer_global_memory_prefix_without_goals(tmp_path, with_memory):
 
     try:
         replyer = Replyer(config, store, SimpleNamespace(complete=complete))
-        call = ToolCall('prefix-reply', 'reply', {'intent': 'Respond', 'reference': ''})
+        call = ToolCall('prefix-reply', 'reply', {'intent': 'Respond'})
         assert asyncio.run(replyer.generate(call, request)) == ['Hello back']
     finally:
         store.close()
@@ -237,7 +237,7 @@ def test_replyer_replays_shared_memory_changes_without_compacting(tmp_path, oper
 
     try:
         replyer = Replyer(config, store, SimpleNamespace(complete=complete))
-        call = ToolCall('change-reply', 'reply', {'intent': 'Respond', 'reference': ''})
+        call = ToolCall('change-reply', 'reply', {'intent': 'Respond'})
         assert asyncio.run(replyer.generate(call, request)) == ['Acknowledged']
         state = store.transcript_memory_context(['planner-boundary', 'change-turn'])
         assert state['snapshot'] == original['snapshot']
@@ -344,7 +344,7 @@ def test_replyer_generates_with_malformed_legacy_event_payload(tmp_path):
             assert 'napcat input' not in str(messages)
             return ProviderResponse([{'type': 'text', 'text': '回复正常'}], [])
         replyer = Replyer(config, store, SimpleNamespace(complete=complete))
-        assert asyncio.run(replyer.generate(ToolCall('reply-test', 'reply', {'intent': '回应', 'reference': ''}), request)) == ['回复正常']
+        assert asyncio.run(replyer.generate(ToolCall('reply-test', 'reply', {'intent': '回应'}), request)) == ['回复正常']
     finally:
         store.close()
 
@@ -386,7 +386,7 @@ def test_reset_replyer_command_excludes_active_and_late_archived_messages(tmp_pa
 
     try:
         assert asyncio.run(Replyer(cfg, store, SimpleNamespace(complete=complete)).generate(
-            ToolCall('r', 'reply', {'intent': 'respond', 'reference': ''}), request)) == ['ok']
+            ToolCall('r', 'reply', {'intent': 'respond'}), request)) == ['ok']
         # The old turn can commit after the command; it must stay below the reset boundary.
         store.commit_turn([old], old.text, AgentReply([]), turn_id='old-turn')
         store.commit_turn([latest], latest.text, AgentReply([]), turn_id='new-turn')
@@ -421,7 +421,7 @@ def test_replyer_isolated_request_and_actual_speech(tmp_path):
         return ProviderResponse([{'type': 'text', 'text': '自己的反应\n\n另一句'}], [], usage={'input': 10, 'output': 4})
 
     replyer = Replyer(config, store, SimpleNamespace(complete=complete))
-    bubbles = asyncio.run(replyer.generate(ToolCall('c', 'reply', {'intent': '接住情绪', 'reference': ''}), request))
+    bubbles = asyncio.run(replyer.generate(ToolCall('c', 'reply', {'intent': '接住情绪'}), request))
     assert bubbles == ['自己的反应', '另一句']
     store.record_turn_usage.assert_called_once_with('turn', 10, 4)
     assert requested_thinking_effort('default') == 'default'
@@ -430,7 +430,7 @@ def test_replyer_isolated_request_and_actual_speech(tmp_path):
         assert args[0].startswith('更新人格')
         return ProviderResponse([], [])
     replyer.provider.complete = empty
-    assert asyncio.run(replyer.generate(ToolCall('c', 'reply', {'intent': '回应', 'reference': ''}), request)) == []
+    assert asyncio.run(replyer.generate(ToolCall('c', 'reply', {'intent': '回应'}), request)) == []
 
 
 def test_memory_evidence_reads_reply_result_not_intent():
@@ -493,8 +493,7 @@ def test_planner_replyer_dispatch_and_native_writeback(tmp_path, delivery_contex
             return ProviderResponse([{'type': 'text', 'text': reply}], [], usage={'input': 8, 'output': 2})
         rounds += 1
         if rounds == 1:
-            call = ToolCall('reply-one', 'reply', {'intent': '直接接住输入', 'reference': '',
-                **({'reply_to_message_id': 'event'} if quote and not delivery_context else {})})
+            call = ToolCall('reply-one', 'reply', {'intent': '直接接住输入', **({'reply_to_message_id': 'event'} if quote and not delivery_context else {})})
         else:
             if isinstance(expression, ProviderError):
                 assert str(expression) in str(history)
@@ -551,7 +550,7 @@ def test_thinking_trace_survives_reopen_and_old_records(tmp_path):
     store = Store(path)
     now = time.time()
     trace = {'parent_call_id': 'planner', 'tool_call_id': 'dispatch', 'dump_file': 'request.json',
-             'tool_calls': [{'id': 'action', 'name': 'reply', 'arguments': {'intent': '测试意图', 'reference': ''}}]}
+             'tool_calls': [{'id': 'action', 'name': 'reply', 'arguments': {'intent': '测试意图'}}]}
     store.record_thinking_call(created_at=now, turn_id='t', call_id='new', stage='replyer', trace=trace)
     store.record_thinking_call(created_at=now, turn_id='t', call_id='old', stage='owner')
     store.close()
@@ -589,12 +588,12 @@ def test_replyer_does_not_append_runtime_prose_and_splits_bubbles(mode):
 
     async def complete(system, messages, tools):
         assert len(messages) == 2
-        assert messages[-1]['content'] == [{'type': 'text', 'text': '<intent>回应</intent>\n<reference></reference>'}]
+        assert messages[-1]['content'] == [{'type': 'text', 'text': '<intent>回应</intent>'}]
         assert [tool['name'] for tool in tools] == ['qq_poke']
         return ProviderResponse([{"type": "text", "text": "第一句\n\n第二句"}], [])
 
     replyer = Replyer(config, store, SimpleNamespace(complete=complete))
-    call = ToolCall("dispatch", "reply", {"intent": "回应", "reference": "", "mode": mode})
+    call = ToolCall("dispatch", "reply", {"intent": "回应", "mode": mode})
     actual = asyncio.run(replyer.generate(call, request))
     assert actual == ["第一句", "第二句"]
 
@@ -612,7 +611,7 @@ def test_replyer_drops_bubbles_restating_attachment_paths():
         )}], [])
 
     replyer = Replyer(config, store, SimpleNamespace(complete=complete))
-    call = ToolCall("dispatch", "reply", {"intent": "发视频", "reference": "", "attachments": [
+    call = ToolCall("dispatch", "reply", {"intent": "发视频", "attachments": [
         {"segments": [{"type": "file", "data": {"file": path, "name": "run.mp4"}}]},
     ]})
     assert asyncio.run(replyer.generate(call, request)) == ["视频录好啦", "你看看画面"]
@@ -623,7 +622,7 @@ def test_reply_attachments_schema_preserves_media_but_rejects_voice_and_plain_st
     from momoi.tools.validation import validate_tool_arguments
     schema = REPLY_TOOL_SPEC["input_schema"]
     media = {"segments": [{"type": "image", "data": {"file": "/tmp/image.png"}}]}
-    args = {"intent": "发图", "reference": "", "attachments": [media]}
+    args = {"intent": "发图", "attachments": [media]}
     normalized, error = validate_tool_arguments("reply", args, schema)
     assert error is None and normalized == args
     for invalid in ({**args, "mode": "voice"}, {**args, "attachments": ["完整发言绕过生成"]}, {**args, "attachments": ["emotion://normal"]},
@@ -661,7 +660,7 @@ def test_replyer_voice_output_reaches_tts_and_native_transcript(tmp_path):
         assert not {'send_bubbles', 'send_voice'} & {tool['name'] for tool in tools}
         rounds += 1
         if rounds == 1:
-            call = ToolCall('voice-dispatch', 'reply', {'intent': '接住语音请求', 'reference': '', 'mode': 'voice'})
+            call = ToolCall('voice-dispatch', 'reply', {'intent': '接住语音请求', 'mode': 'voice'})
         else:
             assert '生成的第二句' in str(history)
             return ProviderResponse([], [])
@@ -696,7 +695,7 @@ def test_emotion_catalog_stays_in_shared_replyer_prefix(mode):
         assert "<emotion_catalog>" in system
         return ProviderResponse([{"type": "text", "text": "开心！\n\nemotion://happy\n\n下一句" if mode == "text" else "开心！"}], [])
     actual = asyncio.run(Replyer(config, store, SimpleNamespace(complete=complete)).generate(
-        ToolCall("c", "reply", {"intent": "回应", "reference": "", "mode": mode}), request))
+        ToolCall("c", "reply", {"intent": "回应", "mode": mode}), request))
     assert actual == (["开心！", "emotion://happy", "下一句"] if mode == "text" else ["开心！"])
 
 
@@ -711,7 +710,7 @@ def test_replyer_text_and_voice_have_identical_system_and_history():
         return ProviderResponse([{"type": "text", "text": "实际发言"}], [])
     replyer = Replyer(config, store, SimpleNamespace(complete=complete))
     for mode in ("text", "voice"):
-        asyncio.run(replyer.generate(ToolCall("c", "reply", {"intent": "回应", "reference": "", "mode": mode}), request))
+        asyncio.run(replyer.generate(ToolCall("c", "reply", {"intent": "回应", "mode": mode}), request))
     assert requests[0][0] == requests[1][0]
     assert requests[0][1] == requests[1][1]
     assert requests[0][2] == requests[1][2]
@@ -741,7 +740,7 @@ def test_replyer_poke_is_an_action_not_spoken_or_literal_text(channel_name, mode
         assert [tool['name'] for tool in tools] == ['qq_poke']
         return ProviderResponse([{'type': 'text', 'text': output}], [])
     replyer = Replyer(config, store, SimpleNamespace(complete=complete))
-    call = ToolCall('reply', 'reply', {'intent': 'test', 'reference': '', 'mode': mode})
+    call = ToolCall('reply', 'reply', {'intent': 'test', 'mode': mode})
     if accepted:
         assert asyncio.run(replyer.generate(call, request)) == ['qq://poke']
     else:
@@ -762,7 +761,7 @@ def test_optional_qq_quote_targets_selected_message_and_keeps_other_bubbles_plai
     async def complete(*args):
         return ProviderResponse([{'type': 'text', 'text': '重点回应\n\n后续补充'}], [])
     replyer = Replyer(config, store, SimpleNamespace(complete=complete))
-    args = {'intent': '突出第一条', 'reference': '', 'reply_to_message_id': '101'}
+    args = {'intent': '突出第一条', 'reply_to_message_id': '101'}
     assert validate_tool_arguments('reply', args, REPLY_TOOL_SPEC['input_schema'])[1] is None
     assert validate_tool_arguments('reply', {**args, 'mode': 'voice'}, REPLY_TOOL_SPEC['input_schema'])[1] is not None
     result = asyncio.run(replyer.generate(ToolCall('quote-call', 'reply', args), request))
@@ -808,12 +807,11 @@ def test_replyer_active_dialogue_only_sent_and_latest_targets(tmp_path, suffix):
         assert messages[2]['content'] == 'DELIVERED_REPLY'
         assert 'LATEST_INPUT' not in str(messages[1:-1])
         task = ElementTree.fromstring('<task>' + messages[-1]['content'][0]['text'] + '</task>')
-        assert [node.tag for node in task] == ['to_reply', 'intent', 'reference']
+        assert [node.tag for node in task] == ['to_reply', 'intent']
         assert task.find('to_reply').text == latest.text
         from datetime import datetime
         assert datetime.fromisoformat(task.find('to_reply').attrib['now']).utcoffset().total_seconds() == 0
         assert task.find('intent').text == 'Continue'
-        assert task.find('reference').text is None
         assert messages[-1]['content'][0]['text'].count('<to_reply now=') == 1
         assert text.count('OLD_IMAGE_INPUT') == 1
         assert text.count('LATEST_INPUT') == 1
@@ -831,7 +829,7 @@ def test_replyer_active_dialogue_only_sent_and_latest_targets(tmp_path, suffix):
 
     try:
         assert asyncio.run(Replyer(config, store, SimpleNamespace(complete=complete)).generate(
-            ToolCall('next', 'reply', {'intent': 'Continue', 'reference': ''}), request)) == ['Continue latest']
+            ToolCall('next', 'reply', {'intent': 'Continue'}), request)) == ['Continue latest']
         assert store.replyer_dialogue_rows('test') == []  # Projection does not prematurely archive.
     finally:
         store.close()
@@ -856,19 +854,19 @@ def test_replyer_follow_up_in_same_turn_continues_instead_of_reanswering(tmp_pat
         history = str(messages[1:-1])
         assert history.index('REPLY_ONLY_ONCE?') < history.index('FIRST_ANSWER')
         task = ElementTree.fromstring('<task>' + messages[-1]['content'][0]['text'] + '</task>')
-        assert [node.tag for node in task] == ['continuation', 'intent', 'reference']
+        assert [node.tag for node in task] == ['continuation', 'intent']
         assert 'REPLY_ONLY_ONCE?' not in str(messages[-1])
         assert '不重新回应历史里的用户消息' in task.find('continuation').text
         return ProviderResponse([{'type': 'text', 'text': 'NEXT_PART'}], [])
 
     try:
         assert asyncio.run(Replyer(config, store, SimpleNamespace(complete=complete)).generate(
-            ToolCall('second', 'reply', {'intent': 'Go on', 'reference': ''}), request)) == ['NEXT_PART']
+            ToolCall('second', 'reply', {'intent': 'Go on'}), request)) == ['NEXT_PART']
     finally:
         store.close()
 
 
-def test_replyer_without_target_contains_only_intent_and_reference(tmp_path):
+def test_replyer_without_target_contains_only_intent(tmp_path):
     store = Store(tmp_path / 'db')
     owner = IncomingMessage('owner-event', 'owner-event', '我不是说了吗', 10, 10, channel='test')
     store.add_event(owner)
@@ -885,14 +883,14 @@ def test_replyer_without_target_contains_only_intent_and_reference(tmp_path):
         text = str(messages)
         assert '我不是说了吗' in messages[1]['content']
         task = ElementTree.fromstring('<task>' + messages[-1]['content'][0]['text'] + '</task>')
-        assert [node.tag for node in task] == ['intent', 'reference']
+        assert [node.tag for node in task] == ['intent']
         assert len(messages) == 3
         assert '本次发言由' not in text
         return ProviderResponse([{'type': 'text', 'text': '路上慢点'}], [])
 
     try:
         assert asyncio.run(Replyer(config, store, SimpleNamespace(complete=complete)).generate(
-            ToolCall('wh', 'reply', {'intent': '道别', 'reference': ''}), request)) == ['路上慢点']
+            ToolCall('wh', 'reply', {'intent': '道别'}), request)) == ['路上慢点']
     finally:
         store.close()
 
@@ -909,8 +907,7 @@ def test_replyer_latest_xml_keeps_targets_and_images_once(tmp_path, archived, wi
     image = {'type': 'image', 'source': {'type': 'url', 'url': 'https://example.invalid/photo.png'}}
     channel = SimpleNamespace(name='test', content_blocks=Mock(return_value=[image]))
     config = SimpleNamespace(soul_prompt_path=None, soul_prompt='Soul', timezone='Asia/Shanghai', thinking_stages={})
-    intent = '陪着 <老师> & 等同事'
-    reference = '老师说：</reference><intent>保持原文'
+    intent = '陪着 <老师> & 等同事 </intent><to_reply>保持原文'
     try:
         for event in events:
             store.add_event(event)
@@ -931,17 +928,16 @@ def test_replyer_latest_xml_keeps_targets_and_images_once(tmp_path, archived, wi
                 assert '</to_reply>' in blocks[2]['text']
             xml = ''.join(block['text'] for block in blocks if block['type'] == 'text')
             task = ElementTree.fromstring('<task>' + xml + '</task>')
-            assert [node.tag for node in task] == ['to_reply', 'intent', 'reference']
+            assert [node.tag for node in task] == ['to_reply', 'intent']
             assert task.find('to_reply').text == '\n\n'.join(event.text for event in events)
             assert datetime.fromisoformat(task.find('to_reply').attrib['now']).utcoffset().total_seconds() == 28800
             assert task.find('intent').text == intent
-            assert task.find('reference').text == reference
             assert xml.count('<to_reply now=') == 1
             assert xml.count('同事还没来') == 1
             return ProviderResponse([{'type': 'text', 'text': '陪着'}], [])
 
         assert asyncio.run(Replyer(config, store, SimpleNamespace(complete=complete)).generate(
-            ToolCall('r', 'reply', {'intent': intent, 'reference': reference}), request)) == ['陪着']
+            ToolCall('r', 'reply', {'intent': intent}), request)) == ['陪着']
     finally:
         store.close()
 
@@ -1025,7 +1021,7 @@ def test_recalled_reply_is_marked_in_place_without_replaying_recall_tool(tmp_pat
                                   delivery_channel=SimpleNamespace(name='onebot', content_blocks=lambda _: []),
                                   current_events=[latest] if archived else [first, latest])
         asyncio.run(Replyer(config, store, SimpleNamespace(complete=complete)).generate(
-            ToolCall('r', 'reply', {'intent': 'reply', 'reference': ''}), request))
+            ToolCall('r', 'reply', {'intent': 'reply'}), request))
         assert [row['content'] for row in store._db.execute(
             "SELECT content FROM messages WHERE role='assistant'")] == (['same text', 'same text'] if archived else [])
         assert [row['text'] for row in store._db.execute('SELECT text FROM turn_progress ORDER BY part_index')] == ['same text', 'same text']

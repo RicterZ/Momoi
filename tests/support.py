@@ -124,7 +124,7 @@ def reply_call(identifier, *, bubbles=None, text=None, mode="text", channel=None
     content = bubbles if bubbles is not None else [text]
     speech = [value for value in content if isinstance(value, str) ]
     attachments = [value for value in content if value not in speech]
-    arguments = {"intent": "测试回应", "reference": json.dumps(speech, ensure_ascii=False), "mode": mode}
+    arguments = {"intent": json.dumps(speech, ensure_ascii=False), "mode": mode}
     if channel:
         arguments["channel"] = channel
     if attachments:
@@ -138,7 +138,7 @@ def install_scripted_replyer(daemon):
     from unittest.mock import AsyncMock
 
     async def generate(call, request):
-        return json.loads(call.arguments["reference"])
+        return json.loads(call.arguments["intent"])
 
     daemon.tool_batch.replyer.generate = AsyncMock(side_effect=generate)
     stub_reply_delivery_wait(daemon)

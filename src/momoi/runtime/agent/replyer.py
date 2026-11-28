@@ -214,10 +214,7 @@ class Replyer(ReplyerBase):
                 f"<bubble_hint>最近连续 {streak[0]} 次回复都是 {streak[1]} 个气泡，"
                 "这次按内容自然决定气泡数量，不要沿用固定条数。</bubble_hint>\n"
             )})
-        blocks.append({"type": "text", "text": (
-            f"<intent>{escape(call.arguments['intent'])}</intent>\n"
-            f"<reference>{escape(call.arguments['reference'])}</reference>"
-        )})
+        blocks.append({"type": "text", "text": f"<intent>{escape(call.arguments['intent'])}</intent>"})
         # Keep plain-text requests in exactly the same XML shape as multimodal ones.
         merged_blocks = []
         for block in blocks:

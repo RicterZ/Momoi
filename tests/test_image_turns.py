@@ -27,7 +27,7 @@ class ImageTurnsTest(unittest.IsolatedAsyncioTestCase):
             (recall.name, recall.arguments),
             None,  # Missing summary must be corrected, not silently forgotten.
             ("save_image_summary", {"summary": "白色小图，主体细节不明确。"}),
-            ("reply", {"intent": "回应图片", "reference": json.dumps(["我看到这张图了。"], ensure_ascii=False)}),
+            ("reply", {"intent": json.dumps(["我看到这张图了。"], ensure_ascii=False)}),
             None,
             (recall.name, recall.arguments),
             ("read_image", {}),

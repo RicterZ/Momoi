@@ -253,6 +253,8 @@ def _neutral_episode_speaker_metadata(database: sqlite3.Connection) -> None:
              AND json_type(emotional_context_json, '$.momoi') IS NOT NULL
              AND json_type(emotional_context_json, '$.assistant') IS NULL"""
     )
+    if "working_summary_claims_json" not in _columns(database, "conversation_episodes"):
+        return
     # Rebuild generated framing from structured evidence, never replace text
     # inside titles, narratives, or source quotations.
     rows = database.execute(
@@ -915,6 +917,54 @@ def _clear_runtime_archive_triggers(database: sqlite3.Connection) -> None:
     )
 
 
+def _unify_episode_summaries(database: sqlite3.Connection) -> None:
+    columns = _columns(database, "conversation_episodes")
+    if "summary" in columns:
+        database.execute(
+            """UPDATE conversation_episodes
+               SET narrative_summary=CASE WHEN trim(narrative_summary)=''
+                                          THEN summary ELSE narrative_summary END
+               WHERE trim(summary)<>''"""
+        )
+        database.execute("ALTER TABLE conversation_episodes DROP COLUMN summary")
+    if "working_summary" in columns:
+        database.execute("ALTER TABLE conversation_episodes DROP COLUMN working_summary")
+    if "working_summary_claims_json" not in columns:
+        return
+    if "summary_evidence_json" not in columns:
+        database.execute(
+            "ALTER TABLE conversation_episodes ADD COLUMN "
+            "summary_evidence_json TEXT NOT NULL DEFAULT '[]'"
+        )
+    episodes = database.execute(
+        """SELECT id, working_summary_claims_json FROM conversation_episodes
+           WHERE json_valid(working_summary_claims_json)
+             AND json_array_length(working_summary_claims_json)>0"""
+    ).fetchall()
+    for episode_id, raw_claims in episodes:
+        sources = dict(database.execute(
+            """SELECT m.id, m.content FROM episode_turns et
+               JOIN messages m ON m.turn_id=et.turn_id WHERE et.episode_id=?""",
+            (episode_id,),
+        ).fetchall())
+        references = []
+        for claim in json.loads(raw_claims):
+            if not isinstance(claim, dict):
+                continue
+            message_id = claim.get("message_id")
+            quote = claim.get("quote")
+            if type(message_id) is not int or not isinstance(quote, str) or not quote:
+                continue
+            start = sources.get(message_id, "").find(quote)
+            if start >= 0:
+                references.append([message_id, start, start + len(quote)])
+        database.execute(
+            "UPDATE conversation_episodes SET summary_evidence_json=? WHERE id=?",
+            (json.dumps(references), episode_id),
+        )
+    database.execute("ALTER TABLE conversation_episodes DROP COLUMN working_summary_claims_json")
+
+
 MIGRATIONS: tuple[Migration, ...] = (
     _add_runtime_archive_metadata,
     _add_turn_workflow_kind,
@@ -973,6 +1023,7 @@ MIGRATIONS: tuple[Migration, ...] = (
     _drop_worker_experience_candidates,
     _clear_runtime_archive_triggers,
     _add_episode_relation_review_generation,
+    _unify_episode_summaries,
 )
 SCHEMA_VERSION = len(MIGRATIONS)
 

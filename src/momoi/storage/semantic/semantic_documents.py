@@ -41,7 +41,6 @@ def _episode_summary_document(row: sqlite3.Row) -> IndexDocument | None:
         ("Entities", "；".join(_json_strings(row["entities_json"]))),
         ("Narrative", row["narrative_summary"]),
         ("Outcomes", "；".join(_json_strings(row["outcomes_json"]))),
-        ("Summary", row["summary"]),
     ):
         text = str(value or "").strip()
         if text:

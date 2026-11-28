@@ -5,9 +5,9 @@ import sqlite3
 import time
 
 from ...observability.events import log_event
+from ..core.integrity import decode_stored_json
 from .episode_cues import normalize_cues
 from ...memory.metadata import validate_episode_triggers
-from .episode_claims import render_verified_claims
 from ...memory.text import estimate_tokens
 from .episode_sql import runtime_archive_kind_sql
 
@@ -92,7 +92,7 @@ class EpisodeAnnealingStore:
                     if window is None:
                         self._dismiss_episode_summary_retry(episode)
                     continue
-                if not rows and episode["working_summary_claims_json"] != "[]":
+                if not rows and (evidence := self._episode_summary_evidence(episode)):
                     cursor = self._db.execute(
                         """UPDATE conversation_episodes SET summary_claimed_at=?
                            WHERE id=? AND summary_claimed_at IS NULL""",
@@ -101,6 +101,7 @@ class EpisodeAnnealingStore:
                     if cursor.rowcount == 1:
                         return {
                             "episode": self._episode_dict(episode),
+                            "evidence": evidence,
                             "through_ordinal": int(
                                 episode["summarized_through_ordinal"]
                             ),
@@ -153,10 +154,52 @@ class EpisodeAnnealingStore:
                     continue
                 return {
                     "episode": self._episode_dict(episode),
+                    "evidence": self._episode_summary_evidence(episode),
                     "through_ordinal": through,
                     "messages": compact,
                 }
         return None
+
+    def _episode_summary_evidence(self, episode: sqlite3.Row) -> list[dict[str, object]]:
+        references = decode_stored_json(
+            episode["summary_evidence_json"],
+            entity="conversation_episode",
+            record_id=episode["id"],
+            field="summary_evidence_json",
+            expected_type=list,
+            fallback=[],
+        )
+        references = [
+            reference for reference in references
+            if isinstance(reference, list) and len(reference) == 3
+            and all(type(value) is int for value in reference)
+        ]
+        if not references:
+            return []
+        message_ids = {message_id for message_id, _, _ in references}
+        rows = self._db.execute(
+            """SELECT m.id, m.turn_id, m.role, m.delivery_state, m.content, et.ordinal
+               FROM episode_turns et JOIN messages m ON m.turn_id=et.turn_id
+               WHERE et.episode_id=?
+                 AND m.id IN (SELECT value FROM json_each(?))
+                 AND (m.role!='assistant' OR m.delivery_state IN ('delivered','uncertain','internal'))""",
+            (episode["id"], json.dumps(sorted(message_ids))),
+        ).fetchall()
+        sources = {row["id"]: dict(row) for row in rows}
+        claims = []
+        for message_id, start, end in references:
+            source = sources.get(message_id)
+            if source is None or not 0 <= start < end <= len(source["content"]):
+                continue
+            claims.append({
+                "message_id": message_id,
+                "turn_id": source["turn_id"],
+                "ordinal": source["ordinal"],
+                "role": source["role"],
+                "delivery_state": source["delivery_state"],
+                "quote": source["content"][start:end],
+            })
+        return claims
 
     def resolve_episode_summary_citations(self, episode_id, through_ordinal, claims, cues):
         """Repair citation metadata when a quote names exactly one archived message.
@@ -293,9 +336,17 @@ class EpisodeAnnealingStore:
         triggers: list[str] | None = None,
     ) -> str:
         normalized = self.validate_episode_summary_claims(episode_id, through_ordinal, claims)
-        working_summary = render_verified_claims(normalized)
-        if len(working_summary) > 12000:
-            raise ValueError("episode summary exceeds storage budget")
+        if sum(len(claim["quote"]) for claim in normalized) > 12000:
+            raise ValueError("episode summary evidence exceeds storage budget")
+        references = []
+        for claim in normalized:
+            message_id = claim["message_id"]
+            content = self._db.execute(
+                "SELECT content FROM messages WHERE id=?", (message_id,),
+            ).fetchone()[0]
+            quote = claim["quote"]
+            start = content.index(quote)
+            references.append([message_id, start, start + len(quote)])
         narrative_summary = narrative_summary.strip()
         if len(narrative_summary) > 1200:
             raise ValueError("episode narrative exceeds storage budget")
@@ -326,7 +377,7 @@ class EpisodeAnnealingStore:
         with self._db:
             cursor = self._db.execute(
                 """UPDATE conversation_episodes
-                   SET working_summary=?, working_summary_claims_json=?,
+                   SET summary_evidence_json=?,
                        narrative_summary=?, emotional_context_json=?,
                        outcomes_json=?, recall_cues_json=?,
                        triggers_json=CASE WHEN triggers_manual=1 THEN triggers_json ELSE ? END,
@@ -337,8 +388,7 @@ class EpisodeAnnealingStore:
                    WHERE id=? AND summary_claimed_at IS NOT NULL
                      AND summarized_through_ordinal<=?""",
                 (
-                    working_summary,
-                    json.dumps(normalized, ensure_ascii=False, separators=(",", ":")),
+                    json.dumps(references, separators=(",", ":")),
                     narrative_summary,
                     json.dumps(
                         {
@@ -365,7 +415,7 @@ class EpisodeAnnealingStore:
             if cursor.rowcount != 1:
                 raise ValueError("claimed episode summary was not found")
             self._reindex_episode_terms(episode_id)
-        return working_summary
+        return narrative_summary
 
     def release_episode_annealing(
         self, episode_id: str, *, failed: bool = True

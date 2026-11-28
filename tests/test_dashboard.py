@@ -654,7 +654,7 @@ class DashboardTest(unittest.IsolatedAsyncioTestCase):
         self.store.add_event(event)
         self.store.begin_turn("flow-owner", "owner", [event.event_id])
         self.store.record_thinking_call(created_at=now, turn_id="flow-owner", call_id="planner-call", stage="owner",
-            reasoning="先决定回应方向", trace={"tool_calls": [{"id": "reply-tool", "name": "reply", "arguments": {"intent": "直接回应", "reference": "测试依据"}}]})
+            reasoning="先决定回应方向", trace={"tool_calls": [{"id": "reply-tool", "name": "reply", "arguments": {"intent": "直接回应"}}]})
         self.store.record_thinking_call(created_at=now+1, turn_id="flow-owner", call_id="replyer-call", stage="replyer",
             assistant_text="测试发言", trace={"parent_call_id": "planner-call", "tool_call_id": "reply-tool"})
         self.store.append_turn_journal("flow-owner", "assistant_exchange", {
