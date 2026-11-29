@@ -464,6 +464,19 @@ function OptionField({ name, spec, value, onChange, disabled = false }) {
         options={spec.enum.map((item) => ({ value: item, label: enumLabels[name]?.[item] ?? item }))}
       />
     );
+  if (spec.type === "array")
+    return (
+      <div className="settings-field settings-field-wide">
+        <label className="settings-label" htmlFor={id}>{label}</label>
+        <div className="settings-input-wrap">
+          <textarea className="dash-input" id={id} rows={4} spellCheck={false} disabled={disabled}
+            value={Array.isArray(value) ? value.join("\n") : value ?? ""}
+            aria-describedby={hint ? `${id}-hint` : undefined}
+            onChange={event => onChange(event.target.value)} />
+        </div>
+        {hint && <small id={`${id}-hint`}>{hint}</small>}
+      </div>
+    );
   const object = spec.type === "object";
   let invalid = false;
   if (object && typeof value === "string") {
@@ -1203,7 +1216,7 @@ function RuntimePropertyFields({ spec, value, onChange }) {
   );
 }
 
-const runtimeOrder = { affinity: -2, turn: -1, context: -0.5, memory: -0.25, heartbeat: 0, reflection: 1, episode_annealing: 2, episode_relation: 3, logging: 4, thinking: 5 };
+const runtimeOrder = { affinity: -2, turn: -1, context: -0.5, memory: -0.25, heartbeat: 0, reflection: 1, episode_annealing: 2, episode_relation: 3, triggers: 3.5, logging: 4, thinking: 5 };
 const runtimeDescriptions = {
   context: "闲置后，下次对话自动压缩上下文，保留原始历史。",
   turn: "自然结束后等待快速补充；其他任务需要运行时立即让出。0 表示关闭。",

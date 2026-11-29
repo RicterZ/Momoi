@@ -133,6 +133,7 @@ class EpisodeAnnealingWorkflow:
         episode_id = str(episode["id"])
         user_prompt = render_episode_annealing_request(
             episode, candidate["messages"], candidate["evidence"],
+            trigger_blacklist=self.config.trigger_blacklist,
         )
         request = [{"role": "user", "content": user_prompt}]
         workflow_complete = False
@@ -162,6 +163,7 @@ class EpisodeAnnealingWorkflow:
                     outcomes=call.arguments.get("outcomes"),
                     recall_cues=cues,
                     triggers=call.arguments.get("triggers"),
+                    trigger_blacklist=self.config.trigger_blacklist,
                 )
             except (TypeError, ValueError) as error:
                 return {

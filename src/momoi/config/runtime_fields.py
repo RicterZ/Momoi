@@ -122,6 +122,16 @@ _FIELDS = {
             "relations_enabled": {"type": "boolean", "label": "启用话题关联", "default": True},
         },
     },
+    "triggers": {
+        "label": "触发词黑名单",
+        "fields": {
+            "blacklist": {
+                "type": "array", "label": "禁用触发词", "default": [],
+                "items": {"type": "string"},
+                "description": "每行一个。与名单完全一致的词不能被设为话题触发词；不影响已有触发词和召回。",
+            },
+        },
+    },
 }
 
 

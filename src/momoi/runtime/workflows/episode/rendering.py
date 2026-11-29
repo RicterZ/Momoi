@@ -109,6 +109,8 @@ def _exact_content_block(label: str, content: object) -> list[str]:
 def render_episode_annealing_request(
     episode: Mapping[str, object], messages: Sequence[Mapping[str, object]],
     claims: Sequence[Mapping[str, object]] = (),
+    *,
+    trigger_blacklist: Sequence[str] = (),
 ) -> str:
     """Render raw evidence without escaping or altering quoteable source text."""
 
@@ -147,4 +149,11 @@ def render_episode_annealing_request(
         + "\n</previous_verified_claims>\n\n<new_messages>\n"
         + ("\n\n".join(message_blocks) or "none")
         + "\n</new_messages>"
+        + (
+            "\n\n<trigger_blacklist>\n"
+            "These exact phrases must not be used as triggers.\n"
+            + "\n".join(trigger_blacklist)
+            + "\n</trigger_blacklist>"
+            if trigger_blacklist else ""
+        )
     )

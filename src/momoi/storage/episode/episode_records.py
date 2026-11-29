@@ -4,9 +4,10 @@ import json
 import sqlite3
 import time
 import uuid
+from collections.abc import Sequence
 
 from .episode_cues import cue_texts
-from ...memory.metadata import validate_episode_triggers, normalize_trigger
+from ...memory.metadata import blacklisted_triggers, validate_episode_triggers, normalize_trigger
 from ..core.integrity import decode_stored_json
 from ..core.timestamps import add_context_timestamps, context_timestamp
 
@@ -115,8 +116,11 @@ class EpisodeRecordStore:
             episode[name] = json.loads(str(episode.pop(f"{name}_json")))
         return episode
 
-    def set_episode_triggers(self, episode_id: str, triggers: list[str]) -> dict[str, object]:
+    def set_episode_triggers(self, episode_id: str, triggers: list[str], *,
+                             blacklist: Sequence[str] = ()) -> dict[str, object]:
         triggers = validate_episode_triggers(triggers)
+        if blocked := blacklisted_triggers(triggers, blacklist):
+            raise ValueError(f"blacklisted episode triggers: {', '.join(blocked)}")
         with self._db:
             cursor = self._db.execute(
                 "UPDATE conversation_episodes SET triggers_json=?, triggers_manual=1 WHERE id=?",

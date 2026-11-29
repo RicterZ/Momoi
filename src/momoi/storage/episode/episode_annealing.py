@@ -3,11 +3,12 @@ import logging
 import math
 import sqlite3
 import time
+from collections.abc import Sequence
 
 from ...observability.events import log_event
 from ..core.integrity import decode_stored_json
 from .episode_cues import normalize_cues
-from ...memory.metadata import validate_episode_triggers
+from ...memory.metadata import blacklisted_triggers, validate_episode_triggers
 from ...memory.text import estimate_tokens
 from .episode_sql import runtime_archive_kind_sql
 
@@ -334,6 +335,7 @@ class EpisodeAnnealingStore:
         outcomes: list[object] | None = None,
         recall_cues: list[object] | None = None,
         triggers: list[str] | None = None,
+        trigger_blacklist: Sequence[str] = (),
     ) -> str:
         normalized = self.validate_episode_summary_claims(episode_id, through_ordinal, claims)
         if sum(len(claim["quote"]) for claim in normalized) > 12000:
@@ -362,6 +364,8 @@ class EpisodeAnnealingStore:
             raise ValueError("invalid episode emotional context")
         recall_cues = normalize_cues(recall_cues, normalized)
         triggers = validate_episode_triggers([] if triggers is None else triggers)
+        if blocked := blacklisted_triggers(triggers, trigger_blacklist):
+            raise ValueError(f"blacklisted episode triggers: {', '.join(blocked)}")
         outcomes = outcomes or []
         if (
             not isinstance(outcomes, list)

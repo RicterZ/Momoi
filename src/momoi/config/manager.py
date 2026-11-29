@@ -42,6 +42,7 @@ EDITABLE = {
     "heartbeat",
     "reflection",
     "episode_annealing",
+    "triggers",
     "webhooks",
     "logging",
     "thinking",

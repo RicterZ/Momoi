@@ -42,6 +42,48 @@ def test_summary_generates_triggers_and_preserves_manual_override(tmp_path):
         store.close()
 
 
+def test_blacklist_rejects_exact_trigger_inputs_only(tmp_path):
+    daemon = MomoiDaemon(config(str(tmp_path)))
+    store = daemon.store
+    try:
+        store.create_episode("礼物", episode_id="episode-main")
+        add_turn(daemon, 1)
+        row = store._db.execute("SELECT id, content FROM messages WHERE role='user'").fetchone()
+        claims = [dict(message_id=row['id'], turn_id='turn-1', ordinal=1, quote=row['content'])]
+        with store._db:
+            store._db.execute("UPDATE conversation_episodes SET summary_claimed_at=1 WHERE id='episode-main'")
+        with pytest.raises(ValueError, match="小桃"):
+            store.finish_episode_annealing('episode-main', 1, claims, triggers=['小桃'], trigger_blacklist=['小桃'])
+        with pytest.raises(ValueError, match="ＳＷＩＴＣＨ"):
+            store.set_episode_triggers('episode-main', ['ＳＷＩＴＣＨ'], blacklist=['switch'])
+        store.finish_episode_annealing('episode-main', 1, claims, triggers=['小桃手办'], trigger_blacklist=['小桃'])
+        assert store.episode('episode-main')['triggers'] == ['小桃手办']
+        store.set_episode_triggers('episode-main', ['小桃'])
+        assert [item['id'] for item in store.triggered_episodes('小桃')] == ['episode-main']
+    finally:
+        store.close()
+
+
+def test_trigger_blacklist_config_is_trimmed_and_listed_in_annealing_prompt(tmp_path):
+    from momoi.runtime.workflows.episode import render_episode_annealing_request
+    from tests.support import write_app_config
+    from momoi.config.loading import load_config
+    from momoi.config.models import ConfigError
+    path = tmp_path / "config.json"
+    (tmp_path / "prompts").mkdir()
+    (tmp_path / "prompts" / "SOUL.md").write_text("soul")
+    base = {"channels": {"primary": "onebot", "enabled": {"onebot": {"url": "ws://localhost", "owner_qq": "123"}}},
+            "storage": {"database": "momoi.sqlite3"}, "providers": "providers.yaml", "context": {}, "logging": {}}
+    write_app_config(path, {**base, "triggers": {"blacklist": ["小桃", "小桃", "爱丽丝"]}})
+    assert load_config(path).trigger_blacklist == ("小桃", "爱丽丝")
+    write_app_config(path, {**base, "triggers": {"blacklist": [" 小桃"]}})
+    with pytest.raises(ConfigError):
+        load_config(path)
+    prompt = render_episode_annealing_request({"id": "e", "title": "t"}, [], trigger_blacklist=("小桃",))
+    assert prompt.endswith("<trigger_blacklist>\nThese exact phrases must not be used as triggers.\n小桃\n</trigger_blacklist>")
+    assert "<trigger_blacklist>" not in render_episode_annealing_request({"id": "e", "title": "t"}, [])
+
+
 def test_deterministic_matching_limits_and_persistence(tmp_path):
     path = tmp_path / 'momoi.sqlite3'
     store = Store(path, tmp_path)

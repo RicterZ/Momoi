@@ -116,6 +116,7 @@ class AppConfig:
     heartbeat: HeartbeatConfig = HeartbeatConfig()
     reflection: ReflectionConfig = ReflectionConfig()
     episode_annealing: EpisodeAnnealingConfig = EpisodeAnnealingConfig()
+    trigger_blacklist: tuple[str, ...] = ()
     current_state: CurrentStateConfig = CurrentStateConfig()
     workspace: Path | None = None
     heartbeat_prompt: str = ""

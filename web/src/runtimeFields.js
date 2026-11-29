@@ -21,5 +21,8 @@ export function runtimeFieldChanges(spec, value, saved) {
     }
     value = number;
   }
+  if (spec.type === "array" && typeof value === "string") {
+    value = [...new Set(value.split("\n").map(item => item.trim()).filter(Boolean))];
+  }
   return JSON.stringify(value) === JSON.stringify(saved) ? undefined : value;
 }

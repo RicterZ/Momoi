@@ -226,3 +226,8 @@ def validate_episode_triggers(value):
     if len({normalize_trigger(word) for word in value}) != len(value):
         raise ValueError("episode triggers must be distinct")
     return list(value)
+
+
+def blacklisted_triggers(triggers, blacklist):
+    blocked = {normalize_trigger(word) for word in blacklist}
+    return [word for word in triggers if normalize_trigger(word) in blocked]

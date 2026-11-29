@@ -72,6 +72,7 @@ def parse_config(raw, config_path: Path, *, providers=None) -> AppConfig:
         "heartbeat",
         "reflection",
         "episode_annealing",
+        "triggers",
         "current_state",
         "thinking",
     }
@@ -182,6 +183,11 @@ def parse_config(raw, config_path: Path, *, providers=None) -> AppConfig:
         raw.get("thinking", {}),
         path="thinking",
     )
+    trigger_blacklist = normalize_fields(
+        runtime_fields()["triggers"]["fields"], raw.get("triggers", {}), path="triggers",
+    )["blacklist"]
+    if any(not word.strip() or word != word.strip() or len(word) > 40 for word in trigger_blacklist):
+        raise ConfigError("triggers.blacklist entries must be trimmed nonempty phrases of at most 40 characters")
     for name, section, allowed in (
         ("logging", logging_raw, {"level"}),
         ("heartbeat", heartbeat_raw, {"enabled", "initial_delay_seconds", "min_interval_seconds", "max_interval_seconds"}),
@@ -378,6 +384,7 @@ def parse_config(raw, config_path: Path, *, providers=None) -> AppConfig:
                 "episode_annealing.max_seconds",
             ),
         ),
+        trigger_blacklist=tuple(dict.fromkeys(trigger_blacklist)),
         current_state=CurrentStateConfig(
             max_seconds=positive(
                 current_state_raw.get("max_seconds", 180),

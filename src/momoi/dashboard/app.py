@@ -448,7 +448,9 @@ def create_dashboard_app(
             body = await request.json()
             if not isinstance(body, dict) or set(body) != {"triggers"}:
                 raise ValueError("expected triggers")
-            item = store.set_episode_triggers(request.match_info["record_id"], body["triggers"])
+            config = (getattr(runtime, "last_config", None) or getattr(runtime, "active_config", None)) if runtime else None
+            item = store.set_episode_triggers(request.match_info["record_id"], body["triggers"],
+                                              blacklist=getattr(config, "trigger_blacklist", ()))
         except (ValueError, TypeError) as error:
             raise web.HTTPBadRequest(text=str(error)) from None
         except KeyError:
