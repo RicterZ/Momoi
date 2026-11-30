@@ -167,3 +167,49 @@ def test_legacy_event_gets_durable_reference_on_history_read(tmp_path):
     ).fetchone()[0]
     assert identifier in stored
     store.close()
+
+
+def test_oversized_images_are_downscaled_in_image_blocks_and_read_image(tmp_path):
+    import io
+    from PIL import Image
+    from momoi.segments import MAX_IMAGE_DIMENSION, fit_image_base64, image_block
+
+    buf = io.BytesIO()
+    Image.new("RGB", (1080, 9580), color=(240, 240, 240)).save(buf, format="JPEG")
+    tall_jpeg = buf.getvalue()
+    encoded = base64.b64encode(tall_jpeg).decode("ascii")
+
+    # Incoming OneBot image_blocks path
+    blocks = image_blocks([{"type": "image", "data": {"url": "base64://" + encoded, "media_type": "image/jpeg"}}])
+    assert len(blocks) == 1
+    assert blocks[0]["source"]["media_type"] == "image/jpeg"
+    with Image.open(io.BytesIO(base64.b64decode(blocks[0]["source"]["data"]))) as resized:
+        assert max(resized.size) == MAX_IMAGE_DIMENSION
+        assert resized.size == (round(1080 * MAX_IMAGE_DIMENSION / 9580), MAX_IMAGE_DIMENSION)
+
+    # Durable store keeps original bytes, read_image downscales on read
+    store = Store(tmp_path / "test.db")
+    with store._db:
+        ids = store.register_images([{"type": "image", "data": {"url": "base64://" + encoded, "media_type": "image/jpeg"}}])
+    assert len(ids) == 1
+    raw_stored = store._db.execute("SELECT data FROM visual_images WHERE id=?", (ids[0],)).fetchone()[0]
+    assert raw_stored == tall_jpeg
+    read_block = store.read_image(ids[0])
+    assert read_block is not None
+    with Image.open(io.BytesIO(base64.b64decode(read_block["source"]["data"]))) as resized:
+        assert max(resized.size) == MAX_IMAGE_DIMENSION
+
+    # Local file read_image_file path (wide PNG)
+    wide_path = tmp_path / "wide.png"
+    Image.new("RGBA", (9000, 500), color=(10, 20, 30, 128)).save(wide_path, format="PNG")
+    file_block = store.read_image_file(str(wide_path))
+    assert isinstance(file_block, dict)
+    assert file_block["source"]["media_type"] == "image/png"
+    with Image.open(io.BytesIO(base64.b64decode(file_block["source"]["data"]))) as resized:
+        assert resized.size == (MAX_IMAGE_DIMENSION, round(500 * MAX_IMAGE_DIMENSION / 9000))
+
+    # Invalid base64 / non-image bytes fall back safely without raising
+    assert fit_image_base64("image/png", "not-valid-base64!!!") == ("image/png", "not-valid-base64!!!")
+    fake = base64.b64encode(b"not an image").decode("ascii")
+    assert image_block("image/png", fake)["source"]["data"] == fake
+    store.close()
