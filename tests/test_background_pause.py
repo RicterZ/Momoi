@@ -202,27 +202,159 @@ def test_subagent_report_worker_record_enters_planner_transcript_not_replyer(tmp
         daemon.store.close()
 
 
-def test_yielded_heartbeat_records_activity_and_reschedules(tmp_path):
+def test_yielded_heartbeat_preserves_activity_and_stays_due_for_resume(tmp_path):
     daemon = MomoiDaemon(replace(config(str(tmp_path)), owner_continuation_seconds=0))
 
     async def yielded(*args, **kwargs):
         return AgentReply([], yielded=True)
 
     async def run():
-        daemon.store._db.execute("UPDATE self_state SET next_heartbeat_at=? WHERE id=1", (time.time() - 1,))
+        old_due = time.time() - 5
+        daemon.store._db.execute(
+            "UPDATE self_state SET activity='写《空白事件》v3', next_heartbeat_at=? WHERE id=1",
+            (old_due,),
+        )
         daemon.store._db.commit()
         assert daemon.store.claim_due_heartbeat(replace(daemon.config.heartbeat, enabled=True),
                                                 daemon.config.notifications)
         with patch.object(daemon, '_run_tool_loop', side_effect=yielded):
             await daemon._complete_heartbeat_turn(asyncio.Event())
+        return old_due
 
     try:
-        before = time.time()
-        asyncio.run(run())
+        old_due = asyncio.run(run())
         state = daemon.store.self_state()
-        assert state['activity'] == '主人发来消息，心跳让出'
-        assert state['next_heartbeat_at'] >= before + daemon.config.heartbeat.min_interval_seconds - 1
+        assert state['activity'] == '写《空白事件》v3'
+        assert state['heartbeat_claimed_at'] is None
+        assert old_due < state['next_heartbeat_at'] <= time.time() + 1
         assert daemon.store._db.execute(
             "SELECT state FROM turns WHERE workflow_kind='heartbeat'").fetchone()[0] == 'completed'
+        # No synthetic heartbeat-record written for the yielded turn.
+        assert daemon.store._db.execute(
+            "SELECT COUNT(*) FROM messages WHERE delivery_state='internal'").fetchone()[0] == 0
+        # Next claim succeeds immediately and generates a fresh turn_id.
+        claimed = daemon.store.claim_due_heartbeat(
+            replace(daemon.config.heartbeat, enabled=True),
+            daemon.config.notifications,
+            now=state['next_heartbeat_at'] + 0.01,
+        )
+        assert claimed is not None
+        assert claimed['heartbeat_scheduled_at'] == state['next_heartbeat_at']
+    finally:
+        daemon.store.close()
+
+
+def test_yielded_goal_stays_due_with_new_turn_id_and_resumes_after_owner(tmp_path):
+    daemon = MomoiDaemon(replace(config(str(tmp_path)), owner_continuation_seconds=0))
+
+    draft = TurnDraft()
+    daemon.agenda_tools.execute(ToolCall('create', 'goal_create', {
+        'title': '每日检查', 'success_criteria': '完成检查', 'next_action': '检查状态',
+        'schedule': {'kind': 'interval', 'every_seconds': 3600},
+    }), draft, source_event_id='setup')
+    goal_id = next(iter(draft.goals))
+    daemon.store.commit_goal_draft(draft)
+    old_review_at = time.time() - 5
+    daemon.store._db.execute("UPDATE goals SET next_review_at=? WHERE id=?", (old_review_at, goal_id))
+    daemon.store._db.commit()
+
+    calls = 0
+
+    async def scripted_loop(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return AgentReply([], yielded=True)
+        # Second (resumed) goal turn calls goal_review and completes normally.
+        loop_draft = args[4]
+        daemon.agenda_tools.execute(ToolCall('rev', 'goal_finish', {
+            'goal_id': goal_id, 'result': '已恢复并完成',
+        }), loop_draft, source_event_id=kwargs['source_event_id'])
+        return AgentReply([])
+
+    async def run():
+        assert daemon.store.claim_due_goal() is not None
+        with patch.object(daemon, '_run_tool_loop', side_effect=scripted_loop):
+            await daemon._complete_goal_turn(goal_id, asyncio.Event())
+            after_yield = daemon.store.goal(goal_id)
+            assert after_yield['status'] == 'active'
+            assert after_yield['review_claimed_at'] is None
+            assert old_review_at < after_yield['next_review_at'] <= time.time() + 1
+            # No synthetic goal-record written for the unreviewed yielded turn.
+            assert daemon.store._db.execute(
+                "SELECT COUNT(*) FROM messages WHERE delivery_state='internal'").fetchone()[0] == 0
+            # Scheduler can immediately claim and resume the goal with a fresh turn_id.
+            assert daemon.store.claim_due_goal() is not None
+            await daemon._complete_goal_turn(goal_id, asyncio.Event())
+
+    try:
+        asyncio.run(run())
+        final = daemon.store.goal(goal_id)
+        assert calls == 2
+        assert final['status'] == 'done'
+        assert final['latest_result'] == '已恢复并完成'
+    finally:
+        daemon.store.close()
+
+
+def test_yielded_webhook_step_commits_partial_turn_and_resumes_after_owner(tmp_path):
+    from momoi.config.models import WebhookConfig
+    from momoi.webhooks.service import WebhookService
+
+    daemon = MomoiDaemon(replace(config(str(tmp_path)), owner_continuation_seconds=0))
+    calls = []
+
+    async def complete_turn(prompt, turn_id):
+        calls.append(turn_id)
+        if len(calls) == 1:
+            daemon.store.begin_turn(turn_id, 'webhook', [turn_id])
+            return AgentReply([], yielded=True)
+        daemon.store.begin_turn(turn_id, 'webhook', [turn_id])
+        return AgentReply(['已补发通知'])
+
+    workflows_dir = tmp_path / 'workflows'
+    workflows_dir.mkdir()
+    executors_path = tmp_path / 'executors.yaml'
+    executors_path.write_text('version: 1\nexecutors: {}\n', encoding='utf-8')
+    settled = []
+    service = WebhookService(
+        WebhookConfig(enabled=True, workflows=workflows_dir, executors=executors_path),
+        {},
+        daemon.store,
+        complete_turn,
+        lambda: None,
+        daemon.channel.name,
+        turn_settled=settled.append,
+    )
+
+    async def run():
+        run_record, _ = daemon.store.create_webhook_run(
+            'test-wf', 'evt-1',
+            {'steps': [{'id': 'notify', 'uses': 'message', 'prompt': '通知用户'}]},
+        )
+        run_id = str(run_record['id'])
+        daemon.store.start_webhook_step(run_id, 0)
+        base_turn_id = f'webhook:{run_id}:0'
+        daemon.store.record_webhook_event(run_id, base_turn_id, '通知用户')
+        outbox_ids = await service._run_webhook_step_turn(
+            run_id, 0, base_turn_id, '通知用户', workflow_id='test-wf',
+        )
+        return run_id, base_turn_id, outbox_ids
+
+    try:
+        run_id, base_turn_id, outbox_ids = asyncio.run(run())
+        assert calls == [base_turn_id, f'{base_turn_id}:resume:1']
+        assert settled == [base_turn_id, f'{base_turn_id}:resume:1']
+        assert len(outbox_ids) == 1
+        step = daemon.store.webhook_step(run_id, 0)
+        assert step['state'] == 'waiting_delivery'
+        states = {
+            row[0]: row[1]
+            for row in daemon.store._db.execute(
+                "SELECT id, state FROM turns WHERE id IN (?, ?)",
+                (base_turn_id, f'{base_turn_id}:resume:1'),
+            ).fetchall()
+        }
+        assert states == {base_turn_id: 'completed', f'{base_turn_id}:resume:1': 'completed'}
     finally:
         daemon.store.close()

@@ -67,6 +67,7 @@ class HeartbeatCommitStore:
         memory_events: list[IncomingMessage] | None = None,
         notification_channel: str = "",
         record: bool = True,
+        yielded: bool = False,
     ) -> int:
         now = time.time()
         current = self.self_state()
@@ -128,26 +129,34 @@ class HeartbeatCommitStore:
             self._commit_memory_access(turn_id, draft.memory_access if draft else [])
             self._apply_goal_mutations(draft, now)
             self._queue_memory_operations(turn_id, draft, memory_events or [], now)
-            activity_since = (
-                current["activity_since"]
-                if current["activity"] == activity
-                else now
-            )
-            self._db.execute(
-                """UPDATE self_state SET activity=?, activity_result=?,
-                   activity_since=?, last_heartbeat_at=?, next_heartbeat_at=?,
-                   heartbeat_claimed_at=NULL, heartbeat_claim_kind=NULL,
-                   updated_at=? WHERE id=1""",
-                (
-                    activity,
-                    result[:2000],
-                    activity_since,
-                    now,
-                    next_heartbeat_at,
-                    now,
-                ),
-            )
-            if record:
+            if yielded:
+                self._db.execute(
+                    """UPDATE self_state SET next_heartbeat_at=?,
+                       heartbeat_claimed_at=NULL, heartbeat_claim_kind=NULL,
+                       updated_at=? WHERE id=1""",
+                    (next_heartbeat_at, now),
+                )
+            else:
+                activity_since = (
+                    current["activity_since"]
+                    if current["activity"] == activity
+                    else now
+                )
+                self._db.execute(
+                    """UPDATE self_state SET activity=?, activity_result=?,
+                       activity_since=?, last_heartbeat_at=?, next_heartbeat_at=?,
+                       heartbeat_claimed_at=NULL, heartbeat_claim_kind=NULL,
+                       updated_at=? WHERE id=1""",
+                    (
+                        activity,
+                        result[:2000],
+                        activity_since,
+                        now,
+                        next_heartbeat_at,
+                        now,
+                    ),
+                )
+            if record and not yielded:
                 self._insert_heartbeat_record(turn_id, turn_id, activity, result, now)
             target_channel = notification_channel
             if progress_rows:

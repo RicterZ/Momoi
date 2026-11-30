@@ -145,6 +145,7 @@ class TurnCommitStore:
         draft: TurnDraft,
         turn_id: str | None = None,
         notification_channel: str = "",
+        yielded: bool = False,
     ) -> str:
         turn_id = turn_id or uuid.uuid4().hex
         now = time.time()
@@ -156,11 +157,16 @@ class TurnCommitStore:
             self._apply_goal_mutations(draft, now)
             if goal_id not in draft.goals:
                 current = self.goal(goal_id)
-                next_review_at = (
-                    next_schedule_at(current["schedule"], self._timezone, now)
-                    if current and current.get("schedule")
-                    else now + 900
-                )
+                if yielded:
+                    next_review_at = max(
+                        now, float((current or {}).get("next_review_at") or 0) + 1e-3
+                    )
+                else:
+                    next_review_at = (
+                        next_schedule_at(current["schedule"], self._timezone, now)
+                        if current and current.get("schedule")
+                        else now + 900
+                    )
                 self._db.execute(
                     """UPDATE goals SET review_claimed_at=NULL, next_review_at=?,
                        retry_at=NULL, failure_count=0, updated_at=?
@@ -168,7 +174,7 @@ class TurnCommitStore:
                     (next_review_at, now, goal_id),
                 )
             current = self.goal(goal_id)
-            if current is not None:
+            if current is not None and not (yielded and goal_id not in draft.goals):
                 goal_record = (
                     f"Goal: {current['title']}\n"
                     f"Status: {current['status']}\n"

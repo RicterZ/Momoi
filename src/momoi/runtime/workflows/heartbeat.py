@@ -170,6 +170,7 @@ class HeartbeatWorkflow:
         if not isinstance(reply, AgentReply):
             raise RuntimeError("Heartbeat Turn ended without completing")
         workers = self.store.subagent_tasks_for_turn(turn_id)
+        yielded_without_activity = not workers and draft.heartbeat_activity is None and reply.yielded
         if workers:
             decision = {
                 "activity": "等待 Worker 完成：" + "、".join(task["title"] for task in workers),
@@ -178,13 +179,13 @@ class HeartbeatWorkflow:
                 "reason": "heartbeat_awaits_worker",
                 "messages": reply.messages,
             }
-        elif draft.heartbeat_activity is None and reply.yielded:
+        elif yielded_without_activity:
             decision = {
-                "activity": "主人发来消息，心跳让出",
+                "activity": "",
                 "result": "",
-                "next_check_minutes": max(1, math.ceil(self.config.heartbeat.min_interval_seconds / 60)),
+                "next_check_minutes": 0,
                 "reason": "yielded_to_owner",
-                "messages": reply.messages,
+                "messages": [],
             }
         elif draft.heartbeat_activity is None:
             raise RuntimeError("Heartbeat Turn ended without heartbeat_activity")
@@ -195,18 +196,25 @@ class HeartbeatWorkflow:
             }
         if not contact_window["allowed"]:
             decision["messages"] = []
+        now = time.time()
+        next_heartbeat_at = (
+            max(now, float(self.store.self_state().get("next_heartbeat_at") or 0) + 1e-3)
+            if yielded_without_activity
+            else now + decision["next_check_minutes"] * 60
+        )
         committed_messages = self.store.commit_heartbeat(
             turn_id,
             owner_event_revision=owner_event_revision,
             notification_config=self.config.notifications,
             activity=decision["activity"],
             result=decision["result"],
-            next_heartbeat_at=time.time() + decision["next_check_minutes"] * 60,
+            next_heartbeat_at=next_heartbeat_at,
             messages=decision["messages"],
             reason=decision["reason"],
             draft=draft,
             notification_channel=delivery_channel.name,
-            record=not workers,
+            record=not workers and not yielded_without_activity,
+            yielded=yielded_without_activity,
         )
         self.agenda_changed.set()
         if committed_messages:

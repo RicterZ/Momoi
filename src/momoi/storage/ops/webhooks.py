@@ -261,6 +261,19 @@ class WebhookStore:
             )
         return outbox_ids
 
+    def commit_yielded_webhook_turn(
+        self, turn_id: str, reply: AgentReply, target_channel: str = "",
+    ) -> list[int]:
+        now = time.time()
+        with self._db:
+            outbox_ids = self._queue_turn_reply(turn_id, reply, target_channel, now)
+            self._db.execute(
+                """UPDATE turns SET state='completed', stage='completed',
+                   failure_reason=NULL, updated_at=? WHERE id=?""",
+                (now, turn_id),
+            )
+        return outbox_ids
+
     def commit_webhook_reply(
         self,
         run_id: str,

@@ -270,6 +270,42 @@ class WebhookService:
         finally:
             self.changed.set()
 
+    async def _run_webhook_step_turn(
+        self,
+        run_id: str,
+        index: int,
+        base_turn_id: str,
+        prompt: str,
+        *,
+        workflow_id: str = "",
+    ) -> list[int]:
+        attempt = 0
+        while True:
+            turn_id = base_turn_id if attempt == 0 else f"{base_turn_id}:resume:{attempt}"
+            log_fields: dict[str, Any] = {
+                "stage": "webhook",
+                "run_id": run_id,
+                "step_index": index,
+                "turn_id": turn_id,
+            }
+            if workflow_id:
+                log_fields["workflow_id"] = workflow_id
+            try:
+                with log_context(**log_fields):
+                    reply = await self.complete_turn(prompt, turn_id)
+                if reply.yielded:
+                    self.store.commit_yielded_webhook_turn(
+                        turn_id, reply, self.primary_channel,
+                    )
+                    attempt += 1
+                    continue
+                return self.store.commit_webhook_reply(
+                    run_id, index, turn_id, reply, self.primary_channel,
+                )
+            finally:
+                if self.turn_settled is not None:
+                    self.turn_settled(turn_id)
+
     async def _review_video(self, run_id: str, index: int, step: dict[str, Any]) -> None:
         """Hand the finished recording to the agent, which decides what to send."""
         if not self.store.begin_webhook_video_review(run_id, index):
@@ -297,15 +333,7 @@ class WebhookService:
                     f"{json.dumps(attachment, ensure_ascii=False)}。"
                 )
         self.store.record_webhook_event(run_id, turn_id, prompt)
-        try:
-            with log_context(stage="webhook", run_id=run_id, step_index=index, turn_id=turn_id):
-                reply = await self.complete_turn(prompt, turn_id)
-            outbox_ids = self.store.commit_webhook_reply(
-                run_id, index, turn_id, reply, self.primary_channel,
-            )
-        finally:
-            if self.turn_settled is not None:
-                self.turn_settled(turn_id)
+        outbox_ids = await self._run_webhook_step_turn(run_id, index, turn_id, prompt)
         if outbox_ids:
             self.wake_outbox()
         elif result.get("record_error"):
@@ -400,16 +428,8 @@ class WebhookService:
                         step_kind="message",
                     )
                     try:
-                        with log_context(
-                            stage="webhook",
-                            workflow_id=workflow_id,
-                            run_id=run_id,
-                            step_index=index,
-                            turn_id=turn_id,
-                        ):
-                            reply = await self.complete_turn(prompt, turn_id)
-                        outbox_ids = self.store.commit_webhook_reply(
-                            run_id, index, turn_id, reply, self.primary_channel,
+                        outbox_ids = await self._run_webhook_step_turn(
+                            run_id, index, turn_id, prompt, workflow_id=workflow_id,
                         )
                     except Exception as error:
                         if video is None:
@@ -418,9 +438,6 @@ class WebhookService:
                             run_id, index, "failed", {}, type(error).__name__
                         )
                         continue
-                    finally:
-                        if self.turn_settled is not None:
-                            self.turn_settled(turn_id)
                     if not outbox_ids:
                         continue
                     self.wake_outbox()

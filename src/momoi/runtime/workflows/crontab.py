@@ -3,7 +3,7 @@ import logging
 
 from ...storage.core.timestamps import context_timestamp
 from ...observability.events import log_event
-from ...models import TurnDraft
+from ...models import AgentReply, TurnDraft
 from ..agent import TurnExecutionSpec
 from ..context.current_state import pack_current_turn_context
 from ..context.presentation import due_goal_lines
@@ -124,7 +124,7 @@ class GoalWorkflow:
         messages = self.autonomous_turn_messages(shared, current_input)
         tools = self.tool_surface.conversation_specs()
         draft = TurnDraft()
-        await self._run_tool_loop(
+        reply = await self._run_tool_loop(
             self._system(planner=True),
             messages,
             tools,
@@ -139,7 +139,10 @@ class GoalWorkflow:
             turn_id=turn_id,
             delivery_channel=self.channel,
         )
-        self.store.commit_autonomous_turn(goal_id, draft, turn_id=turn_id)
+        yielded = isinstance(reply, AgentReply) and reply.yielded
+        self.store.commit_autonomous_turn(
+            goal_id, draft, turn_id=turn_id, yielded=yielded,
+        )
         log_event(
             logger,
             logging.INFO,
