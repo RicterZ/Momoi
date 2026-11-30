@@ -44,7 +44,7 @@ def test_progress_reminder_counts_calls_and_resets_on_successful_reply(tmp_path,
             workflow=(AgentWorkflow("owner", frozenset({"phone_result"}), AsyncMock(),
                                     lambda: False, lambda: None, "") if sidecar else None), state=state, prepare_heartbeat_context=empty,
             submit_owner_context=empty, settle_owner_updates=empty,
-            pause_requested=lambda: paused,
+            yield_requested=lambda: paused,
         )
         reply_result = {"ok": ok, "bubbles": ["Working on it"], "channel": daemon.channel.name}
         with patch.object(daemon.tool_batch.tool_executor.builtin_tools, "execute",

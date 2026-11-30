@@ -68,6 +68,7 @@ class AgentReply:
     memory_access: list[dict[str, Any]] = field(default_factory=list, repr=False)
     heartbeat_activity: dict[str, Any] | None = None
     goals: dict[str, GoalMutation] = field(default_factory=dict, repr=False)
+    yielded: bool = False
 
 
 @dataclass(frozen=True)

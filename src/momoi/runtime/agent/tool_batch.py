@@ -84,7 +84,7 @@ class ToolBatchRequest:
     wait_owner_messages: Any = None
     system: Any = None
     context_messages: Any = None
-    pause_requested: Any = None
+    yield_requested: Any = None
 
 
 @dataclass(frozen=True)
@@ -378,7 +378,7 @@ class ToolBatchExecutor:
                         delivery = await delivery
                     if delivery.result.get("ok"):
                         if ((not first_call_reply and self.store.owner_channel_revision(target.name) != owner_revision)
-                                or (request.pause_requested and request.pause_requested())):
+                                or (request.yield_requested and request.yield_requested())):
                             self.store.cancel_pending_outbox(target.name, "owner_message_superseded_outbox")
                             self.outbox_changed.set()
                         result = {**await self.bubble_delivery.wait_reply(request.turn_id, call.id), "mode": mode}
@@ -538,9 +538,9 @@ class ToolBatchExecutor:
                 result = {"ok": False, "error": "tool_not_allowed"}
             elif validation_error:
                 result = validation_error
-            elif request.pause_requested and request.pause_requested():
-                result = {"ok": False, "error": "paused_for_owner",
-                          "message": "用户开始聊天，本次调用尚未执行。任务已暂停；处理用户消息后会用最新上下文重新判断，勿自动补发或重放。"}
+            elif request.yield_requested and request.yield_requested():
+                result = {"ok": False, "error": "yielded_to_owner",
+                          "message": "用户发来新消息，本次调用尚未执行。"}
             elif batch.owner_updates and call.name in {"reply", "wait"} and not first_call_reply:
                 result = {
                     "ok": False, "error": "superseded_by_owner_update",
@@ -725,7 +725,7 @@ class ToolBatchExecutor:
                     f"[MCP image attachment; tool_call_id={call.id}; image_id={identifier}; "
                     "use read_image to inspect visual details.]"
                 )} for identifier in result.get("image_ids", []))
-            if result.get("error") not in {"paused_for_owner", "superseded_by_owner_update"}:
+            if result.get("error") not in {"yielded_to_owner", "superseded_by_owner_update"}:
                 completed_calls.append((call.name, bool(result.get("ok"))))
             batch.previous_tool_name = call.name
             return last_tool_error

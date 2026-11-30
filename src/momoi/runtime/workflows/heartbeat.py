@@ -155,7 +155,6 @@ class HeartbeatWorkflow:
             tools,
             [],
             draft,
-            resume_input=build_input,
             execution=TurnExecutionSpec(
                 "heartbeat",
                 allowed_capabilities=frozenset({"read", "write", "external_effect"}),
@@ -177,6 +176,14 @@ class HeartbeatWorkflow:
                 "result": "",
                 "next_check_minutes": self.config.heartbeat.max_interval_seconds // 60,
                 "reason": "heartbeat_awaits_worker",
+                "messages": reply.messages,
+            }
+        elif draft.heartbeat_activity is None and reply.yielded:
+            decision = {
+                "activity": "主人发来消息，心跳让出",
+                "result": "",
+                "next_check_minutes": max(1, math.ceil(self.config.heartbeat.min_interval_seconds / 60)),
+                "reason": "yielded_to_owner",
                 "messages": reply.messages,
             }
         elif draft.heartbeat_activity is None:

@@ -400,12 +400,8 @@ class OwnerWorkflow:
         self.owner_context_baseline()
         reconciliation_control = self._apply_reconciliation_commands(batch)
         directives: list[str] = []
-        background = getattr(self, "_background_pause", None)
-        if background is not None and background.context:
-            directives.append(background.context)
         directives.extend(self._interruption_notices.pop(channel.name, []))
-        recent_workers = self.store.subagent_tasks(channel.name)
-        active_workers = [task for task in recent_workers
+        active_workers = [task for task in self.store.subagent_tasks(channel.name)
                           if task["status"] in {"queued", "running"}]
         if active_workers:
             directives.append("进行中的 Worker 任务（完成或有进展时会唤醒你）：" + "；".join(
@@ -413,18 +409,6 @@ class OwnerWorkflow:
                 + (f"，最近汇报：{task['reports'][-1]['progress']}" if task["reports"] else "")
                 for task in active_workers
             ))
-        unnotified_workers = [
-            task for task in recent_workers
-            if task["status"] in {"succeeded", "failed", "blocked"} and task.get("notified_at") is None
-        ]
-        if unnotified_workers:
-            directives.append(
-                "刚完成但尚未结束汇报的 Worker 任务（可用 subagent_status 查看完整结果）："
-                + "；".join(
-                    f"{task['id']} 「{task['title']}」 {task['status']}"
-                    for task in unnotified_workers
-                )
-            )
         if any(message.text.strip() == "/stop" for message in batch):
             directives.append(
                 "The owner explicitly stopped the previous active task. The runtime has "

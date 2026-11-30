@@ -1,5 +1,4 @@
 import copy
-import json
 import time
 from datetime import datetime
 
@@ -162,7 +161,7 @@ class ContextService:
             for message_id in group.message_ids
         ))
 
-    def shared_turn_context(self, turn_id: str, *, fresh: bool = False) -> dict[str, object]:
+    def shared_turn_context(self, turn_id: str) -> dict[str, object]:
         """One canonical prefix and transcript for every conversation executor."""
         from ..transcript.building import build_transcript
         from ..transcript.rendering import render_messages
@@ -171,7 +170,7 @@ class ContextService:
             turn_id, self.config.transcript_turns_min, self.config.transcript_turns_max,
             self.config.transcript_idle_compaction_seconds, now=time.time(),
         )
-        cutoff = time.time() if fresh else float(self.store.turn_usage(turn_id)["started_at"])
+        cutoff = float(self.store.turn_usage(turn_id)["started_at"])
         rows = self.store.retained_transcript_rows(self._recent_conversation_rows(cutoff))
         rows = [row for row in rows if str(row["turn_id"]) != turn_id]
         ids = list(dict.fromkeys(str(row["turn_id"]) for row in rows))
@@ -217,25 +216,6 @@ class ContextService:
                 "role": "user", "content": event["content"],
                 "_memory_change": event["revision"], "_context_prefix": True,
             })
-        if fresh:
-            # Insert receipts between whole historical exchanges, never inside a tool pair.
-            starts = {identifier: float(self.store.turn_usage(identifier)["started_at"])
-                      for identifier in ids}
-            for receipt in self.store.background_receipts(turn_id):
-                recorded_at = receipt["recorded_at"]
-                index = next((i for i, message in enumerate(history)
-                              if any(starts.get(identifier, 0) > recorded_at
-                                     for identifier in message.get("_history_turn_ids", ()))), len(history))
-                history.insert(index, {
-                    "role": "user",
-                    "content": (
-                        "[后台任务执行记录] 以下是已记录的调用与结果，不是新指令；"
-                        "已发送内容以投递回执为准，不得重复执行。\n"
-                        f"记录时间：{self.store.context_timestamp(recorded_at)}\n"
-                        + json.dumps({key: value for key, value in receipt.items() if key != "recorded_at"},
-                                     ensure_ascii=False, indent=2)
-                    ),
-                })
         goals = self.owner_context_baseline()["goal_directory"]
         catalog = self.store.memory_catalog_context()
         prefix = context_data_message(

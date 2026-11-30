@@ -69,7 +69,6 @@ class WebhookWorkflow:
             self.tool_surface.conversation_specs(),
             [],
             draft,
-            resume_input=build_input,
             execution=TurnExecutionSpec(
                 stage,
                 permitted_tools=self.tool_surface.permitted_names(stage) | required_before_end,

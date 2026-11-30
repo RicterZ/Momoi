@@ -11,7 +11,7 @@ logger = logging.getLogger("momoi.runtime.daemon")
 
 
 class AgentWorker:
-    async def _agent_worker(self, stop: asyncio.Event, *, owner_only: bool = False) -> None:
+    async def _agent_worker(self, stop: asyncio.Event) -> None:
         batch: list[IncomingMessage] = []
         quiet_deadline = 0.0
         hard_deadline = 0.0
@@ -24,8 +24,6 @@ class AgentWorker:
                     pass
                 continue
             if not batch:
-                if owner_only and not self._deferred_incoming and self.incoming.empty():
-                    return
                 kind, item = await self._next_work()
                 if kind == "webhook":
                     prompt, turn_id, future = item
@@ -49,7 +47,7 @@ class AgentWorker:
                         stage=stage, channel=webhook_channel.name,
                     )
                     try:
-                        reply = await self.await_background_turn(stop)
+                        reply = await self._active_turn
                     except asyncio.CancelledError:
                         if not self._stop_requested:
                             if not future.done():
@@ -81,7 +79,7 @@ class AgentWorker:
                         continue
                     self.start_active_turn(work, stage=job.kind, channel=self.channel.name)
                     try:
-                        await self._await_autonomous_turn(job, stop)
+                        await self._active_turn
                     except asyncio.CancelledError:
                         if not self._stop_requested:
                             raise
@@ -197,12 +195,6 @@ class AgentWorker:
             "memory_operation": "_complete_memory_operation_turn",
         }
         return getattr(self, handlers.get(job.kind, "_complete_goal_turn"))(job.id, stop)
-
-    async def _await_autonomous_turn(self, job: AutonomousJob, stop: asyncio.Event) -> None:
-        if job.kind in {"goal", "heartbeat"}:
-            await self.await_background_turn(stop)
-        else:
-            await self._active_turn
 
     def _discard_autonomous_queue_marker(self, job: AutonomousJob) -> None:
         queues = {

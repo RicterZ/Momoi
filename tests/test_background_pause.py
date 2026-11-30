@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 import pytest
 
-from momoi.models import IncomingMessage, ProviderResponse, ToolCall, TurnDraft
+from momoi.models import AgentReply, IncomingMessage, ProviderResponse, ToolCall, TurnDraft
 from momoi.observability.context import current_log_context
 from momoi.runtime import MomoiDaemon
 from momoi.runtime.agent import TurnExecutionSpec
@@ -20,349 +20,78 @@ def response(calls):
                              for c in calls], calls)
 
 
-@pytest.mark.parametrize('stage', ['goal', 'heartbeat', 'webhook'])
-@pytest.mark.parametrize('stop_owner', [False, True])
-def test_background_yields_and_rebuilds_after_owner(tmp_path, stage, stop_owner):
+@pytest.mark.parametrize('stage', ['goal', 'heartbeat', 'webhook', 'subagent_report'])
+def test_owner_message_ends_background_turn_at_tool_boundary(tmp_path, stage):
     daemon = MomoiDaemon(replace(config(str(tmp_path)), owner_continuation_seconds=0))
-    daemon.channel.quiet_seconds = daemon.channel.max_batch_seconds = 0
-    install_scripted_replyer(daemon)
     calls = []
-    owner_done = False
-    started = False
-    resumed = False
-    begin_done = False
-    setup_goal = contested = None
-    draft = TurnDraft()
+    rounds = 0
 
     async def read(call, *args, **kwargs):
         calls.append(call.id)
-        if call.id == 'done-read':
-            await daemon._receive(IncomingMessage('owner-update', 'owner-update', '现在不用提醒了',
-                                                  time.time(), 1, channel=daemon.channel.name))
+        await daemon._receive(IncomingMessage('owner-update', 'owner-update', '在吗',
+                                              time.time(), 1, channel=daemon.channel.name))
         return {'ok': True, 'text': '已核实的事实'}
 
     async def complete(system, messages, tools, **kwargs):
-        nonlocal started, owner_done, resumed, begin_done
-        current = current_log_context()['stage']
-        if current == 'owner':
-            staged = [goal_id for goal_id in draft.goals if goal_id not in {setup_goal, contested}]
-            assert len(staged) == 1 and daemon.store.goal(staged[0]) is None
-            assert daemon.store.goal(contested)['next_action'] == '检查'
-            owner_draft = TurnDraft()
-            daemon.agenda_tools.execute(ToolCall('owner-cancel', 'goal_cancel', {
-                'goal_id': contested, 'reason': '用户取消'}), owner_draft, source_event_id='owner')
-            daemon.store.commit_goal_draft(owner_draft)
-            assert "[后台任务已暂停]" in json.dumps(messages, ensure_ascii=False)
-            assert "已核实的事实" in json.dumps(messages, ensure_ascii=False)
-            if stop_owner:
-                await daemon._receive(IncomingMessage('stop', 'stop', '/stop', time.time(), 1,
-                                                      channel=daemon.channel.name))
-                await asyncio.sleep(0)
-            owner_done = True
-            return ProviderResponse([{'type': 'text', 'text': '知道了'}], [])
-        if stage == 'heartbeat' and not begin_done:
-            begin_done = True
+        nonlocal rounds
+        rounds += 1
+        if stage == 'heartbeat' and rounds == 1:
             return response([ToolCall('begin', 'heartbeat_begin', {'choice': 'custom', 'activity': 'rest'})])
-        if not started:
-            started = True
-            return response([ToolCall('stale-update', 'goal_update', {
-                                 'goal_id': contested, 'status': 'active', 'next_action': '暂停前',
-                                 'next_review_at': '2099-01-01T00:00:00+00:00'}),
-                             ToolCall('staged-goal', 'goal_create', {
-                                 'title': '稍后核实', 'success_criteria': '已核实', 'next_action': '核实',
-                                 'next_review_at': '2099-01-01T00:00:00+00:00'}),
-                             ToolCall('done-read', 'episode_search', {'query': '提醒'}),
-                             *([reply_call('stale-reply', bubbles=['不要补发'])] if stage != 'heartbeat' else []),
-                             ToolCall('not-run', 'episode_search', {'query': '下一步'})])
-        assert owner_done
-        assert contested not in draft.goals
-        staged = [goal_id for goal_id in draft.goals if goal_id != setup_goal]
-        if staged:
-            return response([ToolCall('withdraw', 'goal_cancel', {'goal_id': staged[0], 'reason': '不用了'})])
-        text = json.dumps(messages, ensure_ascii=False)
-        assert '现在不用提醒了' in text
-        assert '已核实的事实' in text
-        assert 'paused_for_owner' in text
-        assert 'OLD_TRANSCRIPT_SENTINEL' not in text
-        assert 'FRESH_TASK' in text
-        receipt_index = next(i for i, message in enumerate(messages)
-                             if '[后台任务执行记录]' in str(message.get('content'))
-                             and '已核实的事实' in str(message.get('content')))
-        owner_index = next(i for i, message in enumerate(messages)
-                           if '现在不用提醒了' in str(message.get('content')))
-        assert receipt_index < owner_index
-        receipt = messages[receipt_index]['content']
-        assert '记录时间：' in receipt
-        payload = json.loads(receipt[receipt.index('{'):])
-        assert payload['result']['ok'] is True
-        assert payload['result']['text'] == '已核实的事实'
-        assert '已核实的事实' not in messages[-1]['content']
-        assert calls == ['done-read']
-        resumed = True
-        # These tests exercise scheduler/context behavior, not the stage's close schema.
-        if stage == 'heartbeat' and draft.heartbeat_activity is None:
-            return response([ToolCall('activity', 'heartbeat_activity', {
-                'activity': 'reading', 'result': '无需提醒，已收尾', 'next_check_minutes': 30, 'reason': 'owner done'})])
-        if stage == 'goal' and not draft.goals:
-            return response([ToolCall('review', 'goal_review', {'status': 'done', 'result': 'owner handled'})])
-        return ProviderResponse([], [])
+        return response([ToolCall('done-read', 'episode_search', {'query': '提醒'}),
+                         ToolCall('not-run', 'episode_search', {'query': '下一步'})])
 
     async def run():
-        daemon.provider = with_owner_recall(SimpleNamespace(complete=complete))
+        daemon.provider = SimpleNamespace(complete=complete)
         daemon.store.begin_turn('background', stage, [])
-        if stage == 'goal':
-            daemon.agenda_tools.execute(ToolCall('create', 'goal_create', {
-                'title': '提醒', 'success_criteria': '已提醒', 'next_action': '检查',
-                'next_review_at': '2099-01-01T00:00:00+00:00'}), draft, source_event_id='setup')
-            goal_id = next(iter(draft.goals))
-            daemon.store.commit_goal_draft(draft)
-            draft.goals.clear()
-        else:
-            goal_id = None
-        nonlocal setup_goal, contested
-        setup_goal = goal_id
-        setup = TurnDraft()
-        daemon.agenda_tools.execute(ToolCall('contested', 'goal_create', {
-            'title': '并发', 'success_criteria': '完成', 'next_action': '检查',
-            'next_review_at': '2099-01-01T00:00:00+00:00'}), setup, source_event_id='setup')
-        contested = next(iter(setup.goals))
-        daemon.store.commit_goal_draft(setup)
-        work = daemon._run_tool_loop(daemon._system(planner=True),
-                [{'role': 'user', 'content': 'OLD_TRANSCRIPT_SENTINEL'}],
-                daemon.tool_surface.conversation_specs(), [], draft,
-                execution=TurnExecutionSpec(stage, goal_id=goal_id), source_event_id='background',
-                turn_id='background', delivery_channel=daemon.channel,
-                resume_input=lambda: 'FRESH_TASK')
+        work = daemon._run_tool_loop(daemon._system(planner=True), [{'role': 'user', 'content': 'task'}],
+                                     daemon.tool_surface.conversation_specs(), [], TurnDraft(),
+                                     execution=TurnExecutionSpec(stage, goal_id='g1' if stage == 'goal' else None),
+                                     source_event_id='background',
+                                     turn_id='background', delivery_channel=daemon.channel)
         daemon.start_active_turn(work, stage=stage, channel=daemon.channel.name)
         with patch.object(daemon.tool_batch.memory_tools, 'execute_async', side_effect=read):
-            if stop_owner:
-                with pytest.raises(asyncio.CancelledError):
-                    await asyncio.wait_for(daemon.await_background_turn(asyncio.Event()), 5)
-            else:
-                await asyncio.wait_for(daemon.await_background_turn(asyncio.Event()), 5)
-                assert resumed
-            assert calls == ['done-read']
-            assert daemon._background_pause is None
-            if not stop_owner:
-                assert [goal_id for goal_id in draft.goals if goal_id != setup_goal] == []
-            assert daemon.store._db.execute(
-                "SELECT COUNT(*) FROM goals WHERE title='稍后核实'").fetchone()[0] == 0
-            assert daemon.store.goal(contested)['status'] == 'cancelled'
+            reply = await asyncio.wait_for(daemon._active_turn, 5)
         daemon.finish_active_turn()
+        return reply
+
     try:
-        asyncio.run(run())
+        reply = asyncio.run(run())
+        assert isinstance(reply, AgentReply) and reply.yielded
+        assert calls == ['done-read']
+        assert rounds == (2 if stage == 'heartbeat' else 1)
+        exchange = json.loads(daemon.store._db.execute(
+            "SELECT payload_json FROM turn_journal WHERE turn_id='background' AND item_type='assistant_exchange' "
+            "ORDER BY sequence DESC LIMIT 1"
+        ).fetchone()[0])
+        results = {item['tool_use_id']: item for item in exchange['results']}
+        assert '已核实的事实' in str(results['done-read']['content'])
+        assert 'yielded_to_owner' in str(results['not-run']['content'])
     finally:
         daemon.store.close()
 
 
-def test_webhook_reply_generation_yields_without_sending_stale_text(tmp_path):
+def test_interrupted_background_reply_reaches_owner_turn_as_native_history(tmp_path):
     daemon = MomoiDaemon(replace(config(str(tmp_path)), owner_continuation_seconds=0))
     daemon.channel.quiet_seconds = daemon.channel.max_batch_seconds = 0
     install_scripted_replyer(daemon)
     from momoi.runtime.agent.delivery import BubbleDelivery
     daemon.bubble_delivery.wait_reply = BubbleDelivery.wait_reply.__get__(daemon.bubble_delivery)
+    owner_messages = None
     background_calls = 0
-    owner_done = False
-
-    async def generate(call, request):
-        await daemon._receive(IncomingMessage('during-reply', 'during-reply', '不用通知我了',
-                                              time.time(), 1, channel=daemon.channel.name))
-        return ['旧通知']
+    background_state_at_owner = None
 
     async def complete(system, messages, tools, **kwargs):
-        nonlocal background_calls, owner_done
+        nonlocal owner_messages, background_calls, background_state_at_owner
         if current_log_context()['stage'] == 'owner':
-            text = json.dumps(messages, ensure_ascii=False)
-            assert '"sent_bubbles": []' in text or '\\"sent_bubbles\\": []' in text
-            assert '"cancelled": 1' in text or '\\"cancelled\\": 1' in text
-            assert '旧通知' not in text  # Only delivery receipts, never generated-but-unsent text.
-            owner_done = True
-            return ProviderResponse([{'type': 'text', 'text': '收到'}], [])
+            owner_messages = messages
+            background_state_at_owner = daemon.store._db.execute(
+                "SELECT state FROM turns WHERE id='report-turn'").fetchone()[0]
+            return ProviderResponse([{'type': 'text', 'text': '给你'}], [])
         background_calls += 1
-        if background_calls == 1:
-            return response([reply_call('notice', bubbles=['旧通知'])])
-        assert owner_done
-        assert '不用通知我了' in json.dumps(messages, ensure_ascii=False)
-        assert '[后台任务恢复评估]' in json.dumps(messages, ensure_ascii=False)
-        return ProviderResponse([{'type': 'text', 'text': '无需继续通知，结束事件处理'}], [])
-
-    async def run():
-        daemon.provider = with_owner_recall(SimpleNamespace(complete=complete))
-        stop = asyncio.Event()
-        future = asyncio.get_running_loop().create_future()
-        daemon.webhook_requests.put_nowait(('检查并通知', 'webhook-paused', future))
-        with patch.object(daemon.tool_batch.replyer, 'generate', side_effect=generate):
-            worker = asyncio.create_task(daemon._agent_worker(stop))
-            try:
-                await asyncio.wait_for(asyncio.shield(future), 5)
-                assert background_calls == 2
-                assert not daemon.store.due_outbox()
-                assert daemon.store.reply_delivery('webhook-paused', 'notice')['bubbles'] == []
-            finally:
-                stop.set()
-                worker.cancel()
-                await asyncio.gather(worker, return_exceptions=True)
-    try:
-        asyncio.run(run())
-    finally:
-        daemon.store.close()
-
-
-def test_format_background_pause_context_separates_sent_and_superseded_replies():
-    from momoi.runtime.interruptions import format_background_pause_context
-
-    receipts = [
-        {
-            'recorded_at': 1796034134.0,
-            'tool': 'reply',
-            'arguments': {},
-            'result': {
-                'ok': True,
-                'state': 'interrupted',
-                'channel': 'onebot',
-                'bubbles': [
-                    '快看！12月生日日历官方发了！！',
-                    '我和小绿都在上面！',
-                    'emotion://smug-dance',
-                ],
-                'deliveries': [
-                    {'outbox_id': 1, 'kind': 'text', 'text': '快看！12月生日日历官方发了！！', 'state': 'sent'},
-                    {'outbox_id': 2, 'kind': 'text', 'text': '我和小绿都在上面！', 'state': 'sent'},
-                    {'outbox_id': 3, 'kind': 'image', 'text': 'emotion://smug-dance', 'state': 'sent'},
-                    {'outbox_id': 4, 'kind': 'text', 'state': 'superseded', 'error': 'owner_message_superseded_outbox'},
-                ],
-                'pending': 0,
-                'cancelled': 1,
-                'failed': 0,
-            },
-            'is_error': False,
-        },
-        {
-            'recorded_at': 1796034130.0,
-            'tool': 'episode_search',
-            'arguments': {'query': '日历'},
-            'result': {'ok': True, 'matches': []},
-            'is_error': False,
-        },
-    ]
-
-    rendered = format_background_pause_context(receipts)
-    assert rendered.startswith('[后台任务已暂停]')
-    payload = json.loads(rendered.split('\n', 1)[1])
-    assert payload['receipts'][0] == {
-        'tool': 'reply',
-        'sent_bubbles': [
+        return response([reply_call('calendar-share', bubbles=[
             '快看！12月生日日历官方发了！！',
-            '我和小绿都在上面！',
-            'emotion://smug-dance',
-        ],
-        'cancelled': 1,
-    }
-    assert payload['receipts'][1]['tool'] == 'episode_search'
-    assert 'superseded' not in rendered
-    assert '"state": "interrupted"' not in rendered
-
-
-def test_partially_sent_background_reply_is_clearly_shown_as_delivered_to_owner(tmp_path):
-    daemon = MomoiDaemon(replace(config(str(tmp_path)), owner_continuation_seconds=0))
-    daemon.channel.quiet_seconds = daemon.channel.max_batch_seconds = 0
-    install_scripted_replyer(daemon)
-    from momoi.runtime.agent.delivery import BubbleDelivery
-    daemon.bubble_delivery.wait_reply = BubbleDelivery.wait_reply.__get__(daemon.bubble_delivery)
-    owner_messages = None
-    background_calls = 0
-
-    async def complete(system, messages, tools, **kwargs):
-        nonlocal owner_messages, background_calls
-        if current_log_context()['stage'] == 'owner':
-            owner_messages = messages
-            return ProviderResponse([{'type': 'text', 'text': '收到，我给你找原图'}], [])
-        background_calls += 1
-        if background_calls == 1:
-            return response([reply_call('calendar-share', bubbles=[
-                '快看！12月生日日历官方发了！！',
-                '链接给你趁路上换桌面！',
-            ])])
-        return ProviderResponse([{'type': 'text', 'text': '结束'}], [])
-
-    async def deliver_first_then_interrupt(stop):
-        while not stop.is_set():
-            rows = daemon.store.due_outbox()
-            if rows:
-                first = rows[0]
-                daemon.store.mark_sent(first.id)
-                # Owner replies after the first bubble is sent and before the second bubble goes out.
-                await daemon._receive(IncomingMessage(
-                    'owner-reply', 'owner-reply', '发我看看',
-                    time.time(), 1, channel=daemon.channel.name,
-                ))
-                daemon.outbox_changed.set()
-                return
-            await asyncio.sleep(0.01)
-
-    async def run():
-        daemon.provider = with_owner_recall(SimpleNamespace(complete=complete))
-        stop = asyncio.Event()
-        future = asyncio.get_running_loop().create_future()
-        daemon.webhook_requests.put_nowait(('汇报：12月生日日历已发布', 'subagent-report-paused', future))
-        worker = asyncio.create_task(daemon._agent_worker(stop))
-        delivery_task = asyncio.create_task(deliver_first_then_interrupt(stop))
-        try:
-            await asyncio.wait_for(asyncio.shield(future), 5)
-            await delivery_task
-        finally:
-            stop.set()
-            worker.cancel()
-            delivery_task.cancel()
-            await asyncio.gather(worker, delivery_task, return_exceptions=True)
-
-        assert owner_messages is not None
-        owner_text = json.dumps(owner_messages, ensure_ascii=False)
-        assert 'sent_bubbles' in owner_text
-        assert '快看！12月生日日历官方发了！！' in owner_text
-        assert 'cancelled' in owner_text
-        assert '链接给你趁路上换桌面！' not in owner_text
-        assert 'owner_message_superseded_outbox' not in owner_text
-    try:
-        asyncio.run(run())
-    finally:
-        daemon.store.close()
-
-
-def test_paused_subagent_report_exposes_worker_summary_and_unnotified_directive_to_owner(tmp_path):
-    daemon = MomoiDaemon(replace(config(str(tmp_path)), owner_continuation_seconds=0))
-    daemon.channel.quiet_seconds = daemon.channel.max_batch_seconds = 0
-    install_scripted_replyer(daemon)
-    from momoi.runtime.agent.delivery import BubbleDelivery
-    daemon.bubble_delivery.wait_reply = BubbleDelivery.wait_reply.__get__(daemon.bubble_delivery)
-    owner_messages = None
-    background_calls = 0
-
-    task = daemon.store.create_subagent_task('hb-1', daemon.channel.name, '刷微博找日历', '刷微博')
-    claimed = daemon.store.claim_subagent_task()
-    worker_turn_id = 'worker-turn-1'
-    daemon.store.begin_turn(worker_turn_id, 'subagent', [f'subagent:{claimed["id"]}'])
-    daemon.store.attach_subagent_turn(claimed['id'], worker_turn_id)
-    daemon.store.finish_subagent_task(
-        claimed['id'],
-        'succeeded',
-        '国服官微已发布 12 月生日日历，链接：https://weibo.com/7834138407/RtNnqxn2H',
-        ['tr_cal_1'],
-    )
-    daemon.store.complete_background_turn(worker_turn_id)
-
-    async def complete(system, messages, tools, **kwargs):
-        nonlocal owner_messages, background_calls
-        if current_log_context()['stage'] == 'owner':
-            owner_messages = messages
-            return ProviderResponse([{'type': 'text', 'text': '我直接用刚才查到的微博链接给你下原图'}], [])
-        background_calls += 1
-        if background_calls == 1:
-            return response([reply_call('calendar-share', bubbles=[
-                '快看！12月生日日历官方发了！！',
-                '链接给你！',
-            ])])
-        return ProviderResponse([{'type': 'text', 'text': '结束'}], [])
+            '链接给你趁路上换桌面！',
+        ])])
 
     async def deliver_first_then_interrupt(stop):
         while not stop.is_set():
@@ -377,36 +106,54 @@ def test_paused_subagent_report_exposes_worker_summary_and_unnotified_directive_
                 return
             await asyncio.sleep(0.01)
 
+    async def owner_answered():
+        while owner_messages is None:
+            await asyncio.sleep(0.01)
+
     async def run():
         daemon.provider = with_owner_recall(SimpleNamespace(complete=complete))
         stop = asyncio.Event()
-        future = asyncio.get_running_loop().create_future()
-        daemon._webhook_routes['subagent-report-1'] = (
-            daemon.channel.name, worker_turn_id, 'subagent', '',
-        )
-        daemon.webhook_requests.put_nowait(('Worker 已完成', 'subagent-report-1', future))
+        replies = []
+
+        async def requester():
+            reply = await daemon._request_webhook_turn('汇报：12月生日日历已发布', 'report-turn', contract='subagent')
+            try:
+                replies.append(reply)
+                daemon.store.commit_subagent_report_reply('report-turn', reply, daemon.channel.name)
+            finally:
+                daemon._webhook_turn_settled('report-turn')
+
+        request = asyncio.create_task(requester())
         worker = asyncio.create_task(daemon._agent_worker(stop))
         delivery_task = asyncio.create_task(deliver_first_then_interrupt(stop))
         try:
-            await asyncio.wait_for(asyncio.shield(future), 5)
-            await delivery_task
+            await asyncio.wait_for(request, 5)
+            assert replies[0].yielded
+            await asyncio.wait_for(owner_answered(), 5)
         finally:
             stop.set()
             worker.cancel()
             delivery_task.cancel()
             await asyncio.gather(worker, delivery_task, return_exceptions=True)
 
-        assert owner_messages is not None
-        owner_text = json.dumps(owner_messages, ensure_ascii=False)
-        assert 'worker_report' in owner_text
-        assert task['id'] in owner_text
-        assert 'https://weibo.com/7834138407/RtNnqxn2H' in owner_text
-        assert 'tr_cal_1' in owner_text
-        assert '刚完成但尚未结束汇报的 Worker 任务' in owner_text
-        assert 'sent_bubbles' in owner_text
-        assert '快看！12月生日日历官方发了！！' in owner_text
     try:
         asyncio.run(run())
+        assert background_calls == 1
+        assert background_state_at_owner == 'completed'
+        text = json.dumps(owner_messages, ensure_ascii=False)
+        assert '[后台任务' not in text
+        assert 'sent_bubbles' not in text
+        call_index = next(i for i, message in enumerate(owner_messages)
+                          if message['role'] == 'assistant' and 'calendar-share' in json.dumps(message['content']))
+        result_index = next(i for i, message in enumerate(owner_messages)
+                            if message['role'] == 'user' and 'calendar-share' in json.dumps(message['content'])
+                            and 'tool_result' in json.dumps(message['content']))
+        owner_index = next(i for i, message in enumerate(owner_messages)
+                           if '发我看看' in json.dumps(message['content'], ensure_ascii=False))
+        assert call_index < result_index < owner_index
+        result_text = json.dumps(owner_messages[result_index]['content'], ensure_ascii=False)
+        assert '快看！12月生日日历官方发了！！' in result_text
+        assert 'superseded' in result_text
     finally:
         daemon.store.close()
 
@@ -451,5 +198,31 @@ def test_subagent_report_worker_record_enters_planner_transcript_not_replyer(tmp
         assert '快看！12月生日日历官方发了！！' in replyer_text
         assert '26b89e8b0f9f' not in replyer_text
         assert 'worker_report' not in replyer_text
+    finally:
+        daemon.store.close()
+
+
+def test_yielded_heartbeat_records_activity_and_reschedules(tmp_path):
+    daemon = MomoiDaemon(replace(config(str(tmp_path)), owner_continuation_seconds=0))
+
+    async def yielded(*args, **kwargs):
+        return AgentReply([], yielded=True)
+
+    async def run():
+        daemon.store._db.execute("UPDATE self_state SET next_heartbeat_at=? WHERE id=1", (time.time() - 1,))
+        daemon.store._db.commit()
+        assert daemon.store.claim_due_heartbeat(replace(daemon.config.heartbeat, enabled=True),
+                                                daemon.config.notifications)
+        with patch.object(daemon, '_run_tool_loop', side_effect=yielded):
+            await daemon._complete_heartbeat_turn(asyncio.Event())
+
+    try:
+        before = time.time()
+        asyncio.run(run())
+        state = daemon.store.self_state()
+        assert state['activity'] == '主人发来消息，心跳让出'
+        assert state['next_heartbeat_at'] >= before + daemon.config.heartbeat.min_interval_seconds - 1
+        assert daemon.store._db.execute(
+            "SELECT state FROM turns WHERE workflow_kind='heartbeat'").fetchone()[0] == 'completed'
     finally:
         daemon.store.close()

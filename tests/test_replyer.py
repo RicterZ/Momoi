@@ -86,7 +86,7 @@ def test_replyer_poke_tool_is_fixed_and_executes_only_on_qq(tmp_path, channel_na
     poke = AsyncMock(side_effect=RuntimeError('poke unavailable') if failed else None)
     channel = SimpleNamespace(name=channel_name, content_blocks=lambda _: [], poke_owner=poke)
     request = SimpleNamespace(turn_id='poke-turn', round_number=1, delivery_channel=channel,
-                              current_events=[], pause_requested=lambda: paused)
+                              current_events=[], yield_requested=lambda: paused)
     calls = []
 
     async def complete(system, messages, tools):

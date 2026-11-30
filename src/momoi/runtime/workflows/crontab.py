@@ -130,7 +130,6 @@ class GoalWorkflow:
             tools,
             [],
             draft,
-            resume_input=build_input,
             execution=TurnExecutionSpec(
                 "goal",
                 goal_id=goal_id,

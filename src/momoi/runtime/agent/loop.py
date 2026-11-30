@@ -2,7 +2,6 @@ import json
 import logging
 from time import time
 from dataclasses import dataclass, replace
-from collections.abc import Callable
 from typing import Any
 
 from ...channel import (
@@ -76,42 +75,6 @@ class AgentLoop:
         harness.accept_owner_update()
         return updates[-1].event_id
 
-    async def _resume_background_input(
-        self,
-        turn_id: str,
-        execution: TurnExecutionSpec,
-        harness: TurnHarness,
-        draft: TurnDraft,
-        resume_input: Callable[[], str],
-        counters: _FailureCounters,
-    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], int]:
-        stage = execution.stage
-        # Staged goals stay private to this Turn until it commits; owner work
-        # that wrote the same goal meanwhile wins, then the task is re-evaluated.
-        if execution.goal_id:
-            harness.completed_tools.discard("goal_review")
-        draft.heartbeat_activity = None
-        if stage == "heartbeat":
-            harness.completed_tools.discard("heartbeat_activity")
-        await self.background_checkpoint(turn_id)
-        self.agenda_tools.rebase(draft)
-        shared = self.shared_turn_context(turn_id, fresh=True)
-        system = self._system(planner=True)
-        messages = [*shared["messages"], {"role": "user", "content": resume_input()}, {
-            "role": "user", "content": "[后台任务恢复评估]\n用户对话已处理，以上为最新 transcript 和任务状态。"
-            "请先判断原任务是否仍需继续、调整或直接收尾；不要延续暂停前的发言计划，也不要补发被用户打断的回复。"
-            "历史中的后台任务执行记录仅用于核实已发生的操作；已完成操作不得重复，未执行或不确定的操作按结果核实。"
-            "任务记录以最新状态为准；未结束的 Goal 重新提交 goal_review，Heartbeat 重新提交 heartbeat_activity。",
-        }]
-        history_messages = len(shared["messages"])
-        counters.reset()
-        harness.accept_owner_update()
-        if execution.goal_id:
-            goal = self.store.goal(execution.goal_id)
-            if goal is None or goal["status"] in {"done", "cancelled"}:
-                harness.completed_tools.add("goal_review")
-        return system, messages, history_messages
-
     async def _run_tool_loop(
         self,
         system: list[dict[str, Any]],
@@ -126,7 +89,6 @@ class AgentLoop:
         heartbeat_owner_event_revision: int | None = None,
         delivery_channel: Channel,
         workflow: AgentWorkflow | None = None,
-        resume_input: Callable[[], str] | None = None,
     ) -> AgentReply | dict[str, Any] | None:
         authority = execution.authority
         require_response = execution.require_response
@@ -214,13 +176,10 @@ class AgentLoop:
             raise error
 
         while True:
-            if resume_input is not None and self.background_pause_requested():
-                system, messages, history_messages = await self._resume_background_input(
-                    turn_id, execution, harness, draft, resume_input, counters,
-                )
-                if stage == "heartbeat":
-                    heartbeat_owner_event_revision = int(self.store.heartbeat_conversation_snapshot()["owner_event_revision"])
-                self.store.append_turn_journal(turn_id, "background_context_refreshed", {"history_messages": history_messages})
+            if self.yield_requested():
+                self.store.append_turn_journal(turn_id, "yielded_to_owner", {"round": llm_round})
+                log_event(logger, logging.INFO, "turn_yielded", stage=stage, turn_id=turn_id, round=llm_round)
+                return AgentReply([], yielded=True)
             generation = getattr(self.tool_surface.mcp, "generation", 0)
             if generation != mcp_generation:
                 enable_tool_groups = self.tool_surface.discovery_groups(tool_role)
@@ -357,7 +316,7 @@ class AgentLoop:
                 messages.append(assistant_history_message(response.content, response.continuation))
                 source_event_id = absorb_owner_updates(updates)
                 continue
-            if not response.tool_calls and self.background_pause_requested():
+            if not response.tool_calls and self.yield_requested():
                 continue
             if not response.tool_calls:
                 if workflow is not None:
@@ -537,7 +496,7 @@ class AgentLoop:
                     submit_owner_context=self.submit_owner_context,
                     settle_owner_updates=self.owner_updates.settle,
                     wait_owner_messages=self.owner_updates.wait,
-                    pause_requested=self.background_pause_requested,
+                    yield_requested=self.yield_requested,
                 )
             )
             results = batch.results
@@ -552,7 +511,7 @@ class AgentLoop:
                     updates, updates_in_result=batch.updates_in_result,
                 )
                 continue
-            if resume_input is not None and self.background_pause_requested():
+            if self.yield_requested():
                 continue
             if workflow is not None and workflow.is_complete():
                 return workflow.completion_result() or {"ok": True}

@@ -244,9 +244,9 @@ class Replyer(ReplyerBase):
                         result = {"ok": False, "error": "invalid_poke_call"}
                     elif poke_already_sent or request.delivery_channel.name != "onebot":
                         result = {"ok": True}
-                    elif ((getattr(request, "pause_requested", None) and request.pause_requested())
+                    elif ((getattr(request, "yield_requested", None) and request.yield_requested())
                           or self.store.owner_channel_revision(request.delivery_channel.name) != owner_revision):
-                        result = {"ok": False, "error": "paused_for_owner"}
+                        result = {"ok": False, "error": "yielded_to_owner"}
                     else:
                         action_id = f"{call.id}:{action.id}"
                         result = self.store.begin_tool_call(request.turn_id, action_id, action.name,
