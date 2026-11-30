@@ -141,7 +141,7 @@ def render_messages(
             append(item)
 
     for group_index, group in enumerate(groups):
-        if group.role in {"event", "goal", "heartbeat", "plan_step"}:
+        if group.role in {"event", "goal", "heartbeat", "plan_step", "worker_report"}:
             lines = []
             for turn_id in group.turn_ids:
                 if (labels or {}).get(turn_id):

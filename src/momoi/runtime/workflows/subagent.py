@@ -68,6 +68,16 @@ def worker_practices_text(rows) -> str:
     return ("\n<practices>\n以往同类任务里验证过的做法，适用时照做；与任务要求冲突时以任务为准。\n"
             + "\n".join(items) + "\n</practices>")
 
+def _format_worker_transcript_record(task: dict[str, Any]) -> str:
+    lines = [
+        f"Task: {task['id']} 「{task['title']}」 ({task['status']})",
+        "Result: " + (str(task.get("summary") or "").strip() or "(no summary recorded)"),
+    ]
+    if task.get("output_refs"):
+        lines.append("Output refs: " + ", ".join(str(ref) for ref in task["output_refs"]))
+    return "\n".join(lines)
+
+
 class SubagentWorkflow:
     def _subagent_system(self) -> list[dict[str, Any]]:
         default = files("momoi").joinpath("prompts/subagent.md").read_text(encoding="utf-8")
@@ -378,7 +388,11 @@ class SubagentWorkflow:
                 )
                 try:
                     target = self._subagent_reply_channel(current["channel"]) if current["channel"] else ""
-                    if self.store.commit_subagent_report_reply(turn_id, reply, target, heartbeat_turn_id):
+                    latest_task = self.store.subagent_task(current["id"]) or current
+                    worker_record = _format_worker_transcript_record(latest_task) if kind == "finished" else ""
+                    if self.store.commit_subagent_report_reply(
+                        turn_id, reply, target, heartbeat_turn_id, worker_record,
+                    ):
                         self.outbox_changed.set()
                     if kind == "finished":
                         self.store.mark_subagent_notified(current["id"])

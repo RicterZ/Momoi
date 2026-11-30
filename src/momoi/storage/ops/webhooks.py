@@ -200,11 +200,23 @@ class WebhookStore:
 
     def commit_subagent_report_reply(
         self, turn_id: str, reply: AgentReply, target_channel: str = "",
-        heartbeat_turn_id: str = "",
+        heartbeat_turn_id: str = "", worker_record: str = "",
     ) -> list[int]:
         now = time.time()
         with self._db:
             outbox_ids = self._queue_turn_reply(turn_id, reply, target_channel, now)
+            if worker_record:
+                worker_source = json.dumps([f"worker-record:{turn_id}"])
+                self._db.execute(
+                    """INSERT INTO messages
+                       (turn_id, role, content, created_at, source_event_ids_json,
+                        delivery_state)
+                       SELECT ?, 'assistant', ?, ?, ?, 'internal'
+                       WHERE NOT EXISTS (
+                           SELECT 1 FROM messages WHERE source_event_ids_json=?
+                       )""",
+                    (turn_id, worker_record, now, worker_source, worker_source),
+                )
             if heartbeat_turn_id and reply.heartbeat_activity:
                 self.finish_deferred_heartbeat(heartbeat_turn_id, turn_id, reply.heartbeat_activity, now)
             self._db.execute(

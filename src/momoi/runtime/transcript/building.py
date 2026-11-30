@@ -15,7 +15,7 @@ from .rendering import render_messages
 
 def _visible(row: Mapping[str, object]) -> bool:
     role = text_value(row.get("role"))
-    if role in {"user", "event", "goal", "heartbeat", "plan_step"}:
+    if role in {"user", "event", "goal", "heartbeat", "plan_step", "worker_report"}:
         return bool(text_value(row.get("content")))
     if role != "assistant":
         return False
@@ -44,13 +44,13 @@ def build_groups(rows: Iterable[Mapping[str, object]]) -> list[TranscriptGroup]:
     # Dialogue keeps its established message order. Event reception can precede
     # the archival of an older reply, so merge events by time, not archive ID.
     events = sorted(
-        (row for row in visible if row.get("role") in {"event", "goal", "heartbeat", "plan_step"}),
+        (row for row in visible if row.get("role") in {"event", "goal", "heartbeat", "plan_step", "worker_report"}),
         key=lambda row: (_row_order(row)[1], _row_order(row)[0]),
     )
     ordered = []
     event_index = 0
     for row in visible:
-        if row.get("role") in {"event", "goal", "heartbeat", "plan_step"}:
+        if row.get("role") in {"event", "goal", "heartbeat", "plan_step", "worker_report"}:
             continue
         while event_index < len(events) and (
             _row_order(events[event_index])[1], _row_order(events[event_index])[0]
@@ -83,7 +83,7 @@ def build_groups(rows: Iterable[Mapping[str, object]]) -> list[TranscriptGroup]:
                 ZoneInfo("UTC"),
             ) if role == "event" else (
                 render_review(role, part, message_ids[index], part_times[index], ZoneInfo("UTC"))
-                if role in {"goal", "heartbeat", "plan_step"} else render_bubble(part, delivery_state=part_states[index], sender=role)
+                if role in {"goal", "heartbeat", "plan_step", "worker_report"} else render_bubble(part, delivery_state=part_states[index], sender=role)
             )
             for index, part in enumerate(parts)
         )

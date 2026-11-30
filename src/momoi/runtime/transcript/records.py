@@ -71,7 +71,7 @@ def render_review(
         if "plan_status" in record:
             SubElement(root, "plan_status").text = str(record["plan_status"])
         return tostring(root, encoding="unicode")
-    prefix = {"goal": "G", "heartbeat": "H", "plan_step": "P"}[kind]
+    prefix = {"goal": "G", "heartbeat": "H", "plan_step": "P", "worker_report": "W"}[kind]
     return (
         f'<{kind} id="{prefix}{identifier}" completed_at="{timestamp}">\n'
         f'{escape(text)}\n</{kind}>'

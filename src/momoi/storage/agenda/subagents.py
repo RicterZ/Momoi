@@ -88,6 +88,16 @@ class SubagentRepository:
         ).fetchall()
         return [self.subagent_task(str(row["id"])) for row in rows]
 
+    def subagent_task_for_report_turn(self, report_turn_id: str) -> dict[str, Any] | None:
+        row = self._db.execute(
+            """SELECT st.id FROM turns AS t
+               JOIN subagent_tasks AS st ON st.turn_id=t.parent_turn_id
+               WHERE t.id=? AND t.workflow_kind='subagent_report'
+               LIMIT 1""",
+            (report_turn_id,),
+        ).fetchone()
+        return self.subagent_task(str(row["id"])) if row is not None else None
+
     def claim_subagent_task(self) -> dict[str, Any] | None:
         with transaction(self._db):
             if self._db.execute("SELECT 1 FROM subagent_tasks WHERE status='running' LIMIT 1").fetchone():

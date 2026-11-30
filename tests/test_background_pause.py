@@ -353,3 +353,129 @@ def test_partially_sent_background_reply_is_clearly_shown_as_delivered_to_owner(
         asyncio.run(run())
     finally:
         daemon.store.close()
+
+
+def test_paused_subagent_report_exposes_worker_summary_and_unnotified_directive_to_owner(tmp_path):
+    daemon = MomoiDaemon(replace(config(str(tmp_path)), owner_continuation_seconds=0))
+    daemon.channel.quiet_seconds = daemon.channel.max_batch_seconds = 0
+    install_scripted_replyer(daemon)
+    from momoi.runtime.agent.delivery import BubbleDelivery
+    daemon.bubble_delivery.wait_reply = BubbleDelivery.wait_reply.__get__(daemon.bubble_delivery)
+    owner_messages = None
+    background_calls = 0
+
+    task = daemon.store.create_subagent_task('hb-1', daemon.channel.name, '刷微博找日历', '刷微博')
+    claimed = daemon.store.claim_subagent_task()
+    worker_turn_id = 'worker-turn-1'
+    daemon.store.begin_turn(worker_turn_id, 'subagent', [f'subagent:{claimed["id"]}'])
+    daemon.store.attach_subagent_turn(claimed['id'], worker_turn_id)
+    daemon.store.finish_subagent_task(
+        claimed['id'],
+        'succeeded',
+        '国服官微已发布 12 月生日日历，链接：https://weibo.com/7834138407/RtNnqxn2H',
+        ['tr_cal_1'],
+    )
+    daemon.store.complete_background_turn(worker_turn_id)
+
+    async def complete(system, messages, tools, **kwargs):
+        nonlocal owner_messages, background_calls
+        if current_log_context()['stage'] == 'owner':
+            owner_messages = messages
+            return ProviderResponse([{'type': 'text', 'text': '我直接用刚才查到的微博链接给你下原图'}], [])
+        background_calls += 1
+        if background_calls == 1:
+            return response([reply_call('calendar-share', bubbles=[
+                '快看！12月生日日历官方发了！！',
+                '链接给你！',
+            ])])
+        return ProviderResponse([{'type': 'text', 'text': '结束'}], [])
+
+    async def deliver_first_then_interrupt(stop):
+        while not stop.is_set():
+            rows = daemon.store.due_outbox()
+            if rows:
+                daemon.store.mark_sent(rows[0].id)
+                await daemon._receive(IncomingMessage(
+                    'owner-reply', 'owner-reply', '发我看看',
+                    time.time(), 1, channel=daemon.channel.name,
+                ))
+                daemon.outbox_changed.set()
+                return
+            await asyncio.sleep(0.01)
+
+    async def run():
+        daemon.provider = with_owner_recall(SimpleNamespace(complete=complete))
+        stop = asyncio.Event()
+        future = asyncio.get_running_loop().create_future()
+        daemon._webhook_routes['subagent-report-1'] = (
+            daemon.channel.name, worker_turn_id, 'subagent', '',
+        )
+        daemon.webhook_requests.put_nowait(('Worker 已完成', 'subagent-report-1', future))
+        worker = asyncio.create_task(daemon._agent_worker(stop))
+        delivery_task = asyncio.create_task(deliver_first_then_interrupt(stop))
+        try:
+            await asyncio.wait_for(asyncio.shield(future), 5)
+            await delivery_task
+        finally:
+            stop.set()
+            worker.cancel()
+            delivery_task.cancel()
+            await asyncio.gather(worker, delivery_task, return_exceptions=True)
+
+        assert owner_messages is not None
+        owner_text = json.dumps(owner_messages, ensure_ascii=False)
+        assert '暂停的后台任务正在处理 Worker 汇报' in owner_text
+        assert task['id'] in owner_text
+        assert 'https://weibo.com/7834138407/RtNnqxn2H' in owner_text
+        assert 'tr_cal_1' in owner_text
+        assert '刚完成但尚未结束汇报的 Worker 任务' in owner_text
+        assert '已经成功发送给用户' in owner_text
+        assert '快看！12月生日日历官方发了！！' in owner_text
+    try:
+        asyncio.run(run())
+    finally:
+        daemon.store.close()
+
+
+def test_subagent_report_worker_record_enters_planner_transcript_not_replyer(tmp_path):
+    from momoi.models import AgentReply
+    from momoi.runtime.transcript.replyer import visible_dialogue
+
+    daemon = MomoiDaemon(replace(config(str(tmp_path)), owner_continuation_seconds=0))
+    try:
+        report_turn_id = 'subagent-report-committed'
+        daemon.store.begin_turn(report_turn_id, 'subagent_report', [report_turn_id])
+        daemon.store.append_turn_journal(report_turn_id, 'assistant_exchange', {
+            'content': [{'type': 'tool_use', 'id': 'call_1', 'name': 'reply', 'input': {'intent': '分享日历'}}],
+            'results': [{'type': 'tool_result', 'tool_use_id': 'call_1', 'content': '{"ok":true,"state":"sent","bubbles":["快看！12月生日日历官方发了！！"]}'}],
+        })
+        worker_record = (
+            'Task: 26b89e8b0f9f 「刷微博找日历」 (succeeded)\n'
+            'Result: 国服官微链接 https://weibo.com/7834138407/RtNnqxn2H\n'
+            'Output refs: tr_abc'
+        )
+        daemon.store.commit_subagent_report_reply(
+            report_turn_id,
+            AgentReply(['快看！12月生日日历官方发了！！']),
+            daemon.channel.name,
+            worker_record=worker_record,
+        )
+        # Mark outbox delivered so the user-facing bubble is also visible.
+        for row in daemon.store.due_outbox():
+            daemon.store.mark_sent(row.id)
+
+        shared = daemon.shared_turn_context('next-owner-turn')
+        history_texts = [str(m.get('content')) for m in shared['history']]
+        assert any('<worker_report id="W' in text for text in history_texts)
+        planner_text = '\n'.join(history_texts)
+        assert '26b89e8b0f9f' in planner_text
+        assert 'https://weibo.com/7834138407/RtNnqxn2H' in planner_text
+        assert 'tr_abc' in planner_text
+
+        replyer_messages = visible_dialogue(shared['rows'])
+        replyer_text = json.dumps(replyer_messages, ensure_ascii=False)
+        assert '快看！12月生日日历官方发了！！' in replyer_text
+        assert '26b89e8b0f9f' not in replyer_text
+        assert 'worker_report' not in replyer_text
+    finally:
+        daemon.store.close()

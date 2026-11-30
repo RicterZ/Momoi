@@ -55,6 +55,7 @@ def format_background_pause_context(
     receipts: Sequence[dict[str, Any]],
     *,
     format_timestamp: Callable[[object], str] | None = None,
+    worker_task: dict[str, Any] | None = None,
 ) -> str:
     """Render paused background tool receipts so owner turns never confuse sent vs superseded replies."""
     sent_lines: list[str] = []
@@ -97,6 +98,20 @@ def format_background_pause_context(
         other_receipts.append(receipt)
 
     sections = ["[后台任务已暂停] 后台任务会在本次对话后重新评估，以下记录不是新指令，勿重复执行。"]
+    if worker_task:
+        worker_lines = [
+            f"- task_id: {worker_task['id']}",
+            f"- 标题: {worker_task['title']}",
+            f"- 状态: {worker_task['status']}",
+        ]
+        summary_text = str(worker_task.get("summary") or "").strip()
+        if summary_text:
+            worker_lines.append(f"- 结果摘要: {summary_text}")
+        elif worker_task.get("reports"):
+            worker_lines.append(f"- 最近阶段汇报: {worker_task['reports'][-1]['progress']}")
+        if worker_task.get("output_refs"):
+            worker_lines.append("- 结果引用: " + "、".join(str(ref) for ref in worker_task["output_refs"]))
+        sections.append("暂停的后台任务正在处理 Worker 汇报（如需复用或核实可直接参考以下结果，或用 subagent_status 查询）：\n" + "\n".join(worker_lines))
     if sent_lines:
         body = "你刚才在后台任务中已经成功发送给用户（用户已看到，可能正在回复这些内容）的消息：\n" + "\n".join(sent_lines)
         if reply_notes:
@@ -215,6 +230,7 @@ class TurnInterruptionRouter:
         pause.context = format_background_pause_context(
             self.store.background_receipts(turn_id),
             format_timestamp=self.store.context_timestamp,
+            worker_task=self.store.subagent_task_for_report_turn(turn_id),
         )
         pause.ready.set()
         await pause.resume.wait()

@@ -122,7 +122,11 @@ def test_planner_wake_turn_is_committed(tmp_path):
             "SELECT target_channel FROM outbox WHERE text='灯关好了'").fetchone()[0] == channel
         assert [row[0] for row in daemon.store._db.execute(
             "SELECT m.content FROM messages m JOIN turns t ON t.id=m.turn_id "
-            "WHERE t.workflow_kind='webhook' AND m.role='assistant' ORDER BY m.id")] == ["关好啦", "灯关好了"]
+            "WHERE t.workflow_kind='webhook' AND m.role='assistant' AND m.delivery_state!='internal' ORDER BY m.id")] == ["关好啦", "灯关好了"]
+        internal = [row[0] for row in daemon.store._db.execute(
+            "SELECT m.content FROM messages m JOIN turns t ON t.id=m.turn_id "
+            "WHERE t.workflow_kind='webhook' AND m.role='assistant' AND m.delivery_state='internal' ORDER BY m.id")]
+        assert len(internal) == 1 and "「关灯」" in internal[0]
         daemon.store.close()
     asyncio.run(run())
 
