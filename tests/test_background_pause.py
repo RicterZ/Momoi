@@ -173,7 +173,8 @@ def test_webhook_reply_generation_yields_without_sending_stale_text(tmp_path):
         nonlocal background_calls, owner_done
         if current_log_context()['stage'] == 'owner':
             text = json.dumps(messages, ensure_ascii=False)
-            assert 'interrupted' in text
+            assert '被取消，未发送给用户' in text
+            assert '已经成功发送给用户' not in text
             assert '旧通知' not in text  # Only delivery receipts, never generated-but-unsent text.
             owner_done = True
             return ProviderResponse([{'type': 'text', 'text': '收到'}], [])
@@ -201,6 +202,153 @@ def test_webhook_reply_generation_yields_without_sending_stale_text(tmp_path):
                 stop.set()
                 worker.cancel()
                 await asyncio.gather(worker, return_exceptions=True)
+    try:
+        asyncio.run(run())
+    finally:
+        daemon.store.close()
+
+
+def test_format_background_pause_context_separates_sent_and_superseded_replies():
+    from momoi.runtime.interruptions import format_background_pause_context
+
+    receipts = [
+        {
+            'recorded_at': 1796034134.0,
+            'tool': 'reply',
+            'arguments': {},
+            'result': {
+                'ok': True,
+                'state': 'interrupted',
+                'channel': 'onebot',
+                'bubbles': [
+                    '快看！12月生日日历官方发了！！',
+                    '我和小绿都在上面！',
+                    'emotion://smug-dance',
+                ],
+                'deliveries': [
+                    {'outbox_id': 1, 'kind': 'text', 'text': '快看！12月生日日历官方发了！！', 'state': 'sent'},
+                    {'outbox_id': 2, 'kind': 'text', 'text': '我和小绿都在上面！', 'state': 'sent'},
+                    {'outbox_id': 3, 'kind': 'image', 'text': 'emotion://smug-dance', 'state': 'sent'},
+                    {'outbox_id': 4, 'kind': 'text', 'state': 'superseded', 'error': 'owner_message_superseded_outbox'},
+                ],
+                'pending': 0,
+                'cancelled': 1,
+                'failed': 0,
+            },
+            'is_error': False,
+        },
+        {
+            'recorded_at': 1796034130.0,
+            'tool': 'episode_search',
+            'arguments': {'query': '日历'},
+            'result': {'ok': True, 'matches': []},
+            'is_error': False,
+        },
+    ]
+
+    rendered = format_background_pause_context(receipts, format_timestamp=lambda _: '2026-11-30 18:22:14')
+    assert '[后台任务已暂停]' in rendered
+    assert '已经成功发送给用户' in rendered
+    assert '- [2026-11-30 18:22:14] 快看！12月生日日历官方发了！！' in rendered
+    assert '- [2026-11-30 18:22:14] 我和小绿都在上面！' in rendered
+    assert '- [2026-11-30 18:22:14] emotion://smug-dance' in rendered
+    assert '另有 1 条后续气泡因用户插话被取消未发出' in rendered
+    assert '上面列出的 3 条均已实际送达' in rendered
+    assert 'superseded' not in rendered
+    assert '"state": "interrupted"' not in rendered
+    assert 'episode_search' in rendered
+
+
+def test_format_background_pause_context_handles_uncertain_and_empty_receipts():
+    from momoi.runtime.interruptions import format_background_pause_context
+
+    empty = format_background_pause_context([])
+    assert '[后台任务已暂停]' in empty
+    assert '尚未完成任何工具调用' in empty
+
+    uncertain = format_background_pause_context([
+        {
+            'recorded_at': 1796034134.0,
+            'tool': 'reply',
+            'arguments': {},
+            'result': {
+                'ok': False,
+                'state': 'uncertain',
+                'bubbles': [],
+                'uncertain_bubbles': ['可能已经发出的一条'],
+                'deliveries': [{'outbox_id': 9, 'kind': 'text', 'state': 'uncertain'}],
+                'pending': 0,
+                'cancelled': 0,
+                'failed': 0,
+            },
+            'is_error': False,
+        }
+    ])
+    assert '已经成功发送给用户' not in uncertain
+    assert '投递状态不确定' in uncertain
+    assert '可能已经发出的一条' in uncertain
+
+
+def test_partially_sent_background_reply_is_clearly_shown_as_delivered_to_owner(tmp_path):
+    daemon = MomoiDaemon(replace(config(str(tmp_path)), owner_continuation_seconds=0))
+    daemon.channel.quiet_seconds = daemon.channel.max_batch_seconds = 0
+    install_scripted_replyer(daemon)
+    from momoi.runtime.agent.delivery import BubbleDelivery
+    daemon.bubble_delivery.wait_reply = BubbleDelivery.wait_reply.__get__(daemon.bubble_delivery)
+    owner_messages = None
+    background_calls = 0
+
+    async def complete(system, messages, tools, **kwargs):
+        nonlocal owner_messages, background_calls
+        if current_log_context()['stage'] == 'owner':
+            owner_messages = messages
+            return ProviderResponse([{'type': 'text', 'text': '收到，我给你找原图'}], [])
+        background_calls += 1
+        if background_calls == 1:
+            return response([reply_call('calendar-share', bubbles=[
+                '快看！12月生日日历官方发了！！',
+                '链接给你趁路上换桌面！',
+            ])])
+        return ProviderResponse([{'type': 'text', 'text': '结束'}], [])
+
+    async def deliver_first_then_interrupt(stop):
+        while not stop.is_set():
+            rows = daemon.store.due_outbox()
+            if rows:
+                first = rows[0]
+                daemon.store.mark_sent(first.id)
+                # Owner replies after the first bubble is sent and before the second bubble goes out.
+                await daemon._receive(IncomingMessage(
+                    'owner-reply', 'owner-reply', '发我看看',
+                    time.time(), 1, channel=daemon.channel.name,
+                ))
+                daemon.outbox_changed.set()
+                return
+            await asyncio.sleep(0.01)
+
+    async def run():
+        daemon.provider = with_owner_recall(SimpleNamespace(complete=complete))
+        stop = asyncio.Event()
+        future = asyncio.get_running_loop().create_future()
+        daemon.webhook_requests.put_nowait(('汇报：12月生日日历已发布', 'subagent-report-paused', future))
+        worker = asyncio.create_task(daemon._agent_worker(stop))
+        delivery_task = asyncio.create_task(deliver_first_then_interrupt(stop))
+        try:
+            await asyncio.wait_for(asyncio.shield(future), 5)
+            await delivery_task
+        finally:
+            stop.set()
+            worker.cancel()
+            delivery_task.cancel()
+            await asyncio.gather(worker, delivery_task, return_exceptions=True)
+
+        assert owner_messages is not None
+        owner_text = json.dumps(owner_messages, ensure_ascii=False)
+        assert '已经成功发送给用户' in owner_text
+        assert '快看！12月生日日历官方发了！！' in owner_text
+        assert '另有 1 条后续气泡因用户插话被取消未发出' in owner_text
+        assert '链接给你趁路上换桌面！' not in owner_text
+        assert 'owner_message_superseded_outbox' not in owner_text
     try:
         asyncio.run(run())
     finally:
