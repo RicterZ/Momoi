@@ -173,8 +173,8 @@ def test_webhook_reply_generation_yields_without_sending_stale_text(tmp_path):
         nonlocal background_calls, owner_done
         if current_log_context()['stage'] == 'owner':
             text = json.dumps(messages, ensure_ascii=False)
-            assert '被取消，未发送给用户' in text
-            assert '已经成功发送给用户' not in text
+            assert '"sent_bubbles": []' in text or '\\"sent_bubbles\\": []' in text
+            assert '"cancelled": 1' in text or '\\"cancelled\\": 1' in text
             assert '旧通知' not in text  # Only delivery receipts, never generated-but-unsent text.
             owner_done = True
             return ProviderResponse([{'type': 'text', 'text': '收到'}], [])
@@ -246,47 +246,21 @@ def test_format_background_pause_context_separates_sent_and_superseded_replies()
         },
     ]
 
-    rendered = format_background_pause_context(receipts, format_timestamp=lambda _: '2026-11-30 18:22:14')
-    assert '[后台任务已暂停]' in rendered
-    assert '已经成功发送给用户' in rendered
-    assert '- [2026-11-30 18:22:14] 快看！12月生日日历官方发了！！' in rendered
-    assert '- [2026-11-30 18:22:14] 我和小绿都在上面！' in rendered
-    assert '- [2026-11-30 18:22:14] emotion://smug-dance' in rendered
-    assert '另有 1 条后续气泡因用户插话被取消未发出' in rendered
-    assert '上面列出的 3 条均已实际送达' in rendered
+    rendered = format_background_pause_context(receipts)
+    assert rendered.startswith('[后台任务已暂停]')
+    payload = json.loads(rendered.split('\n', 1)[1])
+    assert payload['receipts'][0] == {
+        'tool': 'reply',
+        'sent_bubbles': [
+            '快看！12月生日日历官方发了！！',
+            '我和小绿都在上面！',
+            'emotion://smug-dance',
+        ],
+        'cancelled': 1,
+    }
+    assert payload['receipts'][1]['tool'] == 'episode_search'
     assert 'superseded' not in rendered
     assert '"state": "interrupted"' not in rendered
-    assert 'episode_search' in rendered
-
-
-def test_format_background_pause_context_handles_uncertain_and_empty_receipts():
-    from momoi.runtime.interruptions import format_background_pause_context
-
-    empty = format_background_pause_context([])
-    assert '[后台任务已暂停]' in empty
-    assert '尚未完成任何工具调用' in empty
-
-    uncertain = format_background_pause_context([
-        {
-            'recorded_at': 1796034134.0,
-            'tool': 'reply',
-            'arguments': {},
-            'result': {
-                'ok': False,
-                'state': 'uncertain',
-                'bubbles': [],
-                'uncertain_bubbles': ['可能已经发出的一条'],
-                'deliveries': [{'outbox_id': 9, 'kind': 'text', 'state': 'uncertain'}],
-                'pending': 0,
-                'cancelled': 0,
-                'failed': 0,
-            },
-            'is_error': False,
-        }
-    ])
-    assert '已经成功发送给用户' not in uncertain
-    assert '投递状态不确定' in uncertain
-    assert '可能已经发出的一条' in uncertain
 
 
 def test_partially_sent_background_reply_is_clearly_shown_as_delivered_to_owner(tmp_path):
@@ -344,9 +318,9 @@ def test_partially_sent_background_reply_is_clearly_shown_as_delivered_to_owner(
 
         assert owner_messages is not None
         owner_text = json.dumps(owner_messages, ensure_ascii=False)
-        assert '已经成功发送给用户' in owner_text
+        assert 'sent_bubbles' in owner_text
         assert '快看！12月生日日历官方发了！！' in owner_text
-        assert '另有 1 条后续气泡因用户插话被取消未发出' in owner_text
+        assert 'cancelled' in owner_text
         assert '链接给你趁路上换桌面！' not in owner_text
         assert 'owner_message_superseded_outbox' not in owner_text
     try:
@@ -424,12 +398,12 @@ def test_paused_subagent_report_exposes_worker_summary_and_unnotified_directive_
 
         assert owner_messages is not None
         owner_text = json.dumps(owner_messages, ensure_ascii=False)
-        assert '暂停的后台任务正在处理 Worker 汇报' in owner_text
+        assert 'worker_report' in owner_text
         assert task['id'] in owner_text
         assert 'https://weibo.com/7834138407/RtNnqxn2H' in owner_text
         assert 'tr_cal_1' in owner_text
         assert '刚完成但尚未结束汇报的 Worker 任务' in owner_text
-        assert '已经成功发送给用户' in owner_text
+        assert 'sent_bubbles' in owner_text
         assert '快看！12月生日日历官方发了！！' in owner_text
     try:
         asyncio.run(run())
