@@ -35,7 +35,7 @@ class ReasoningContinuationTest(unittest.IsolatedAsyncioTestCase):
             ("heartbeat_activity", "{}"),  # Rejected: unavailable in Owner stage.
             (recall.name, json.dumps(recall.arguments)),
             ("reply", "{"),  # Invalid tool arguments return an error to the model.
-            ("reply", json.dumps({"intent": json.dumps(["修复后的回复"], ensure_ascii=False)})),
+            ("reply", json.dumps({"intent": json.dumps(["修复后的回复"], ensure_ascii=False), "tone_guidance": "自然回应"})),
             None,  # Saying the turn is done must not invalidate the reply receipt.
         ]
 

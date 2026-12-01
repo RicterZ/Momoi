@@ -216,6 +216,14 @@ class Replyer(ReplyerBase):
                 "这次按内容自然决定气泡数量，不要沿用固定条数。</bubble_hint>\n"
             )})
         blocks.append({"type": "text", "text": f"<intent>{escape(call.arguments['intent'])}</intent>"})
+        tone_guidance = str(call.arguments.get("tone_guidance") or "").strip()
+        if tone_guidance:
+            blocks.append({"type": "text", "text": f"\n<tone_guidance>{escape(tone_guidance)}</tone_guidance>"})
+        raw_facts = call.arguments.get("facts")
+        facts = [str(item).strip() for item in raw_facts if str(item).strip()] if isinstance(raw_facts, list) else []
+        if facts:
+            facts_text = "\n".join(f"- {escape(item)}" for item in facts)
+            blocks.append({"type": "text", "text": f"\n<facts>\n{facts_text}\n</facts>"})
         # Keep plain-text requests in exactly the same XML shape as multimodal ones.
         merged_blocks = []
         for block in blocks:
