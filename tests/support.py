@@ -124,7 +124,7 @@ def reply_call(identifier, *, bubbles=None, text=None, mode="text", channel=None
     content = bubbles if bubbles is not None else [text]
     speech = [value for value in content if isinstance(value, str) ]
     attachments = [value for value in content if value not in speech]
-    arguments = {"intent": json.dumps(speech, ensure_ascii=False), "mode": mode}
+    arguments = {"intent": json.dumps(speech, ensure_ascii=False), "tone_guidance": "自然回应", "mode": mode}
     if channel:
         arguments["channel"] = channel
     if attachments:

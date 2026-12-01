@@ -732,5 +732,5 @@ def test_historical_reply_call_replays_intent_without_reference():
                              'content': json.dumps({'ok': True, 'state': 'sent', 'bubbles': ['hi']})}]}
     messages = render_exchanges([exchange])
     assert 'STALE_STATE' not in json.dumps(messages, ensure_ascii=False)
-    assert messages[0]['content'][0]['input'] == {'intent': 'tease', 'mode': 'text'}
+    assert messages[0]['content'][0]['input'] == {'intent': 'tease', 'tone_guidance': '自然回应', 'mode': 'text'}
     assert exchange['content'][0]['input']['reference'] == 'STALE_STATE'

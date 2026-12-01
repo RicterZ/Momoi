@@ -17,14 +17,19 @@ def render_exchanges(
     exchanges = deepcopy(list(exchanges))
     project_dialogue(exchanges, timezone=timezone, has_speech=has_speech, mark_silence=mark_silence)
     historical_results(exchanges, history_format=history_format, result_store=result_store)
-    # Journals predating the intent-only reply contract still carry reference;
-    # replaying it would invite calls against the current schema.
+    # Journals predating the structured reply contract may still carry legacy
+    # `reference` or omit `tone_guidance`; normalize them deterministically so
+    # replayed calls match the current schema without biasing Planner to omit
+    # `tone_guidance`.
     for exchange in exchanges:
         content = exchange.get("content")
         for block in content if isinstance(content, list) else ():
             if (isinstance(block, dict) and block.get("type") == "tool_use" and block.get("name") == "reply"
                     and isinstance(block.get("input"), dict)):
-                block["input"] = {key: value for key, value in block["input"].items() if key != "reference"}
+                normalized = {key: value for key, value in block["input"].items() if key != "reference"}
+                if "intent" in normalized and not normalized.get("tone_guidance"):
+                    normalized["tone_guidance"] = "自然回应"
+                block["input"] = normalized
     messages: list[dict[str, object]] = []
     for exchange in exchanges:
         content = exchange.get("content")

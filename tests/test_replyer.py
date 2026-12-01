@@ -503,7 +503,7 @@ def test_planner_replyer_dispatch_and_native_writeback(tmp_path, delivery_contex
             return ProviderResponse([{'type': 'text', 'text': reply}], [], usage={'input': 8, 'output': 2})
         rounds += 1
         if rounds == 1:
-            call = ToolCall('reply-one', 'reply', {'intent': '直接接住输入', **({'reply_to_message_id': 'event'} if quote and not delivery_context else {})})
+            call = ToolCall('reply-one', 'reply', {'intent': '直接接住输入', 'tone_guidance': '自然回应', **({'reply_to_message_id': 'event'} if quote and not delivery_context else {})})
         else:
             if isinstance(expression, ProviderError):
                 assert str(expression) in str(history)
@@ -632,7 +632,7 @@ def test_reply_attachments_schema_preserves_media_but_rejects_voice_and_plain_st
     from momoi.tools.validation import validate_tool_arguments
     schema = REPLY_TOOL_SPEC["input_schema"]
     media = {"segments": [{"type": "image", "data": {"file": "/tmp/image.png"}}]}
-    args = {"intent": "发图", "attachments": [media]}
+    args = {"intent": "发图", "tone_guidance": "轻松简短", "attachments": [media]}
     normalized, error = validate_tool_arguments("reply", args, schema)
     assert error is None and normalized == args
     for invalid in ({**args, "mode": "voice"}, {**args, "attachments": ["完整发言绕过生成"]}, {**args, "attachments": ["emotion://normal"]},
@@ -670,7 +670,7 @@ def test_replyer_voice_output_reaches_tts_and_native_transcript(tmp_path):
         assert not {'send_bubbles', 'send_voice'} & {tool['name'] for tool in tools}
         rounds += 1
         if rounds == 1:
-            call = ToolCall('voice-dispatch', 'reply', {'intent': '接住语音请求', 'mode': 'voice'})
+            call = ToolCall('voice-dispatch', 'reply', {'intent': '接住语音请求', 'tone_guidance': '自然口语', 'mode': 'voice'})
         else:
             assert '生成的第二句' in str(history)
             return ProviderResponse([], [])
@@ -771,7 +771,7 @@ def test_optional_qq_quote_targets_selected_message_and_keeps_other_bubbles_plai
     async def complete(*args):
         return ProviderResponse([{'type': 'text', 'text': '重点回应\n\n后续补充'}], [])
     replyer = Replyer(config, store, SimpleNamespace(complete=complete))
-    args = {'intent': '突出第一条', 'reply_to_message_id': '101'}
+    args = {'intent': '突出第一条', 'tone_guidance': '简短直接', 'reply_to_message_id': '101'}
     assert validate_tool_arguments('reply', args, REPLY_TOOL_SPEC['input_schema'])[1] is None
     assert validate_tool_arguments('reply', {**args, 'mode': 'voice'}, REPLY_TOOL_SPEC['input_schema'])[1] is not None
     result = asyncio.run(replyer.generate(ToolCall('quote-call', 'reply', args), request))
@@ -1078,3 +1078,76 @@ def test_bubble_streak_counts_earlier_reply_calls_of_the_current_turn():
         rows.append({"role": "assistant", "turn_id": turn, "outbox_id": outbox_id})
 
     assert bubble_streak(rows, keys) == (2, 3)
+
+
+def test_reply_schema_requires_tone_guidance_and_validates_facts():
+    from momoi.runtime.tool_contracts.reply import REPLY_TOOL_SPEC
+    from momoi.tools.validation import validate_tool_arguments
+
+    schema = REPLY_TOOL_SPEC["input_schema"]
+    assert validate_tool_arguments("reply", {"intent": "打招呼"}, schema)[1] is not None
+    normalized, error = validate_tool_arguments(
+        "reply",
+        {"intent": "告知快递状态", "tone_guidance": "轻松简短，1句话即可", "facts": ["暂无待取包裹"]},
+        schema,
+    )
+    assert error is None and normalized["facts"] == ["暂无待取包裹"]
+    assert validate_tool_arguments(
+        "reply", {"intent": "打招呼", "tone_guidance": "简短", "facts": "不是数组"}, schema
+    )[1] is not None
+    assert validate_tool_arguments(
+        "reply", {"intent": "打招呼", "tone_guidance": "简短", "facts": [""]}, schema
+    )[1] is not None
+
+
+def test_replyer_renders_structured_intent_tone_guidance_and_optional_facts():
+    config = SimpleNamespace(soul_prompt_path=None, soul_prompt="测试人格", timezone="UTC", thinking_stages={})
+    store = ReplyerStoreStub(
+        _db=empty_replyer_db(),
+        replyer_history_rows=lambda channel: [],
+        record_turn_usage=Mock(),
+        transcript_memory_context=lambda *args, **kwargs: empty_memory_state(),
+        _memory_context=lambda rows: "",
+        emotion_context=lambda: "",
+    )
+    request = SimpleNamespace(delivery_channel=SimpleNamespace(name="test"), current_events=[], turn_id="t", round_number=1)
+    seen = []
+
+    async def complete(system, messages, tools):
+        seen.append(messages[-1]["content"][0]["text"])
+        return ProviderResponse([{"type": "text", "text": "好的"}], [])
+
+    replyer = Replyer(config, store, SimpleNamespace(complete=complete))
+    asyncio.run(replyer.generate(
+        ToolCall("c1", "reply", {
+            "intent": "告诉老师快递 <暂无>",
+            "tone_guidance": "简短 & 轻快",
+            "facts": ["可取件数: 0", "2 件在途中"],
+        }),
+        request,
+    ))
+    asyncio.run(replyer.generate(
+        ToolCall("c2", "reply", {"intent": "打招呼", "tone_guidance": "1句话即可"}),
+        request,
+    ))
+    assert "<intent>告诉老师快递 &lt;暂无&gt;</intent>" in seen[0]
+    assert "<tone_guidance>简短 &amp; 轻快</tone_guidance>" in seen[0]
+    assert "<facts>\n- 可取件数: 0\n- 2 件在途中\n</facts>" in seen[0]
+    assert "<intent>打招呼</intent>\n<tone_guidance>1句话即可</tone_guidance>" in seen[1]
+    assert "<facts>" not in seen[1]
+
+
+def test_native_transcript_normalizes_legacy_reply_calls_with_tone_guidance():
+    from momoi.runtime.transcript.native import render_exchanges
+
+    legacy = {
+        "content": [{"type": "tool_use", "id": "r1", "name": "reply", "input": {"intent": "旧意图", "reference": "旧参考"}}],
+        "results": [{"type": "tool_result", "tool_use_id": "r1", "content": '{"ok": true, "bubbles": ["你好"]}'}],
+    }
+    modern = {
+        "content": [{"type": "tool_use", "id": "r2", "name": "reply", "input": {"intent": "新意图", "tone_guidance": "简短1句"}}],
+        "results": [{"type": "tool_result", "tool_use_id": "r2", "content": '{"ok": true, "bubbles": ["嗯"]}'}],
+    }
+    rendered = render_exchanges([legacy, modern])
+    assert rendered[0]["content"][0]["input"] == {"intent": "旧意图", "tone_guidance": "自然回应"}
+    assert rendered[2]["content"][0]["input"] == {"intent": "新意图", "tone_guidance": "简短1句"}
