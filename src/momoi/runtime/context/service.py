@@ -10,7 +10,7 @@ from ...storage.memory.catalog import MOMOI_MEMORY_TAGS
 from .selection import RecallSelection, TOPIC_CANDIDATE_LIMIT, select_topics
 from ..agent.context_window import context_compaction_tokens
 from ..turn_support import context_data_message
-from .presentation import heartbeat_self_state_lines, recent_episode_lines, recall_context_lines
+from .presentation import heartbeat_self_state_lines, recent_episode_lines
 from .rendering import assemble_main_context
 from .retrieval import build_plan_retrieval, recall_episode_window, select_plan_recall_queries
 
@@ -338,21 +338,12 @@ class ContextService:
     def owner_context_candidates(
         self, turn_ids: list[str], labels: dict[str, str] | None = None
     ) -> dict[str, str]:
-        """Give the Owner the two catalogs its context decision depends on.
-
-        Continuing an Episode requires seeing which ones are open, and reusing a
-        previous recall requires seeing what that recall actually searched for.
-        Both were previously visible only to the planning model, which is why
-        that model appeared to know something the Owner could not.
-        """
+        """List the open Episodes an Owner context decision can continue."""
 
         return {
             "recent_episodes": recent_episode_lines(
                 self._recent_episode_candidates(turn_ids),
                 labels or {},
-            ),
-            "recent_recall_context": recall_context_lines(
-                self.store.recall_reuse_candidates(turn_ids)
             ),
         }
 
@@ -375,7 +366,7 @@ class ContextService:
             turn_id=turn_id,
             revision=revision,
         )
-        selected, _reused, _emitted, _skipped = select_plan_recall_queries(plan)
+        selected, _emitted, _skipped = select_plan_recall_queries(plan)
         dense_evidence = None
         if any(item["semantic_expression"] or item["expression"] for item in selected):
             dense_evidence = await self.semantic_recall.prepare(
@@ -407,7 +398,6 @@ class ContextService:
             selected_memory_rows=[*selection.memories, *selection.reflections],
             topic_selection=topic_selection,
         )
-        # Persistence keeps inherited evidence for provenance and future reuse.
         # The tool observation returns only this call's searched evidence.
         observation = copy.deepcopy(retrieval)
         search_units = {
@@ -501,7 +491,7 @@ class ContextService:
             },
             "strategy": strategy,
         }
-        selected, _reused, _emitted, _skipped = select_plan_recall_queries(plan)
+        selected, _emitted, _skipped = select_plan_recall_queries(plan)
         dense_evidence = None
         if any(item["semantic_expression"] or item["expression"] for item in selected):
             dense_evidence = await self.semantic_recall.prepare(

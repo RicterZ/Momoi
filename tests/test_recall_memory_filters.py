@@ -72,26 +72,6 @@ def test_joint_selection_receives_filtered_candidates_once(daemon):
     selector.assert_awaited_once()
 
 
-def test_reuse_rechecks_current_tags_and_exact_scope(daemon):
-    memory = daemon.memory
-    global_id = seed(memory, 'coffee', ['food_drink'])
-    scoped_id = seed(memory, 'coffee', ['health'], scope='webhook')
-    rows = memory.snapshots([global_id, scoped_id])
-    old = {'state': 'recalled', 'plan': {'intent_units': []}, 'retrieval': {
-        'effective_recall_queries': ['无糖咖啡'], 'recall_memories': list(rows.values()), 'episodes': [],
-    }}
-    p = {'intent_units': [{'id': 'u1', 'kind': [], 'recall_queries': [],
-         'memory_filters': {'scope': 'webhook', 'tags_any': ['health']},
-         'recall': {'mode': 'reuse', 'from_turn_id': 'old'}}]}
-    with patch.object(daemon.store, 'context_plan', return_value=old):
-        result = build_plan_retrieval(daemon.store, p, daemon.config)
-        assert [r['id'] for r in result['recall_memories']] == [scoped_id]
-        assert result['recall_memories'][0]['meta']['scope'] == 'webhook'
-        memory.repository.update_meta(rows[scoped_id], {'tags': ['finance']})
-        assert build_plan_retrieval(daemon.store, p, daemon.config)['recall_memories'] == []
-
-
-
 def test_flat_search_arguments_reject_modes_nested_units_and_empty_queries(daemon):
     validator = Draft202012Validator(RECALL_TOOL_SPEC['input_schema'])
     minimal = {'semantic': ['无糖咖啡']}

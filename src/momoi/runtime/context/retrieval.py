@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import copy
 import logging
 import json
 from typing import TYPE_CHECKING
@@ -23,15 +22,9 @@ logger = logging.getLogger(__name__)
 PLAN_RECALL_QUERY_LIMIT = 6
 
 
-def recall_query_semantic(value: object) -> str:
-    if isinstance(value, dict):
-        value = value.get("semantic")
-    return " ".join(str(value or "").split())[:240]
-
-
 def select_plan_recall_queries(
     plan: dict[str, object],
-) -> tuple[list[dict[str, object]], dict[str, list[str]], set[str], set[str]]:
+) -> tuple[list[dict[str, object]], set[str], set[str]]:
     """Fan out structured recall while keeping sparse and dense inputs separate."""
     recall_units = list(plan.get("intent_units") or [])
     activity = plan.get("activity")
@@ -47,7 +40,6 @@ def select_plan_recall_queries(
                    if activity.get("episode_time_range") else {}),
             }
         )
-    reused_units_by_turn: dict[str, list[str]] = {}
     unit_kinds: dict[str, tuple[str, ...]] = {}
     unit_queries = []
     for unit in recall_units:
@@ -56,11 +48,6 @@ def select_plan_recall_queries(
         unit_id = str(unit.get("id") or "")
         recall = unit.get("recall")
         if isinstance(recall, dict) and recall.get("mode") == "skip":
-            continue
-        if isinstance(recall, dict) and recall.get("mode") == "reuse":
-            source_turn_id = str(recall.get("from_turn_id") or "")
-            if source_turn_id and unit_id:
-                reused_units_by_turn.setdefault(source_turn_id, []).append(unit_id)
             continue
         raw_kinds = unit.get("kind") or (recall.get("kind") if isinstance(recall, dict) else []) or []
         kinds = tuple(dict.fromkeys(str(kind) for kind in raw_kinds))
@@ -134,7 +121,7 @@ def select_plan_recall_queries(
                 item["kinds"] = list(kinds)
             selected_by_query[query_key] = item
             selected.append(item)
-    return selected, reused_units_by_turn, emitted_queries, skipped_unit_ids
+    return selected, emitted_queries, skipped_unit_ids
 
 
 def recall_episode_window(selected: list[dict[str, object]]) -> tuple[float | None, float | None]:
@@ -219,85 +206,7 @@ def build_plan_retrieval(
     ]
     # Every search-mode unit carries one or more recall expressions. Execute
     # them fairly across units and share the exact selection with dense recall.
-    (
-        recall_queries,
-        reused_units_by_turn,
-        emitted_queries,
-        skipped_unit_ids,
-    ) = select_plan_recall_queries(plan)
-
-    inherited_memories: list[dict[str, object]] = []
-    inherited_episodes: list[dict[str, object]] = []
-    inherited_queries: list[str] = []
-    visited_reuse_sources: set[str] = set()
-    unit_kinds = {
-        str(unit.get("id") or ""): tuple(str(kind) for kind in (unit.get("kind") or []))
-        for unit in plan.get("intent_units") or []
-        if isinstance(unit, dict) and unit.get("id")
-    }
-
-    unit_filters = {str(unit.get("id")): unit.get("memory_filters", {})
-                    for unit in plan.get("intent_units", [])}
-
-    def inherit_recall(source_turn_id: str, unit_ids: list[str]) -> None:
-        if not source_turn_id or source_turn_id in visited_reuse_sources:
-            return
-        visited_reuse_sources.add(source_turn_id)
-        record = store.context_plan(source_turn_id)
-        if record is None or record.get("state") != "recalled":
-            return
-        source_retrieval = record.get("retrieval")
-        source_plan = record.get("plan")
-        if not isinstance(source_retrieval, dict) or not isinstance(source_plan, dict):
-            return
-        stored_queries = source_retrieval.get("effective_recall_queries")
-        if not isinstance(stored_queries, list):
-            raise ValueError("context retrieval is not normalized")
-        inherited_queries.extend(
-            recall_query_semantic(query)
-            for query in stored_queries
-            if recall_query_semantic(query)
-        )
-        for item in source_retrieval.get("recall_memories") or []:
-            if isinstance(item, dict):
-                scope = item.get("meta", {}).get("scope", "")
-                current = store.memories.repository.active(str(item["kind"]), str(item["key"]), scope=scope)
-                if current is None:
-                    continue
-                matched_units = []
-                for unit_id in unit_ids:
-                    filters = unit_filters.get(unit_id, {})
-                    if (scope != filters.get("scope", "")
-                            or (unit_kinds.get(unit_id) and current["kind"] not in unit_kinds[unit_id])
-                            or (filters.get("kinds") and current["kind"] not in filters["kinds"])
-                            or (filters.get("tags_any") and not set(filters["tags_any"]).intersection(current["meta"]["tags"]))):
-                        continue
-                    matched_units.append(unit_id)
-                if matched_units:
-                    inherited_memories.append({
-                        **{key: current[key] for key in ("id", "kind", "key", "content", "meta")},
-                        "unit_ids": matched_units,
-                    })
-        for item in source_retrieval.get("episodes") or []:
-            if not isinstance(item, dict) or not item.get("matched_queries"):
-                continue
-            inherited = copy.deepcopy(item)
-            inherited["unit_ids"] = unit_ids
-            for query in inherited.get("matched_queries") or []:
-                if isinstance(query, dict):
-                    query["unit_ids"] = unit_ids
-            inherited_episodes.append(inherited)
-        if stored_queries:
-            return
-        for source_unit in source_plan.get("intent_units") or []:
-            if not isinstance(source_unit, dict):
-                continue
-            parent_turn_id = str(source_unit.get("recall_from_turn_id") or "")
-            if parent_turn_id:
-                inherit_recall(parent_turn_id, unit_ids)
-
-    for source_turn_id, unit_ids in reused_units_by_turn.items():
-        inherit_recall(source_turn_id, list(dict.fromkeys(unit_ids)))
+    recall_queries, emitted_queries, skipped_unit_ids = select_plan_recall_queries(plan)
 
     episode_queries = [
         EpisodeRecallQuery(
@@ -341,31 +250,6 @@ def build_plan_retrieval(
         if row.get("source") == "confirmed"
     ]
     reflection_memories: list[dict[str, object]] = []
-    for target, inherited in (
-        (recall_memories, inherited_memories),
-    ):
-        seen = {
-            (
-                str(item.get("meta", {}).get("scope", "")),
-                str(item.get("kind") or ""),
-                str(item.get("key") or ""),
-                str(item.get("content") or ""),
-            )
-            for item in target
-        }
-        for item in inherited:
-            if len(target) >= config.memory_results:
-                break
-            identity = (
-                str(item.get("meta", {}).get("scope", "")),
-                str(item.get("kind") or ""),
-                str(item.get("key") or ""),
-                str(item.get("content") or ""),
-            )
-            if identity in seen:
-                continue
-            target.append(item)
-            seen.add(identity)
     memory_hit_query_set = {
         str(query)
         for row in ranked_memories
@@ -434,24 +318,7 @@ def build_plan_retrieval(
             "is_recent": episode_id in recent_episode_ids,
         }
 
-    for inherited in inherited_episodes:
-        episode_id = str(inherited.get("episode_id") or "")
-        if not episode_id:
-            continue
-        existing = recalled_episode_rows.get(episode_id)
-        if existing is None:
-            inherited["is_recent"] = episode_id in recent_episode_ids
-            recalled_episode_rows[episode_id] = inherited
-            continue
-        _merge_matches(existing, inherited)
-        existing["unit_ids"] = sorted(
-            {
-                *(str(item) for item in existing.get("unit_ids") or []),
-                *(str(item) for item in inherited.get("unit_ids") or []),
-            }
-        )
-
-    # Only query-specific or explicitly reused Episodes enter recalled context.
+    # Only query-specific Episodes enter recalled context.
     ranked_recalled_episodes = rank_recall_items(
         list(recalled_episode_rows.values())
     )
@@ -501,11 +368,6 @@ def build_plan_retrieval(
     ]
     if no_retrieval_units:
         recall_index.append("no_retrieval_units=" + ",".join(no_retrieval_units))
-    if reused_units_by_turn:
-        recall_index.extend(
-            f"reused_from={turn_id} units={','.join(dict.fromkeys(unit_ids))}"
-            for turn_id, unit_ids in reused_units_by_turn.items()
-        )
     if recall_queries:
         recall_index.append(
             "semantic_queries="
@@ -543,7 +405,7 @@ def build_plan_retrieval(
                 "episode_hits=" + " | ".join(episode_hit_queries)
             )
     effective_recall_queries = list(
-        dict.fromkeys([*recall_hits, *inherited_queries])
+        dict.fromkeys(recall_hits)
     )
     retrieval = {
         "version": CURRENT_RETRIEVAL_VERSION,
@@ -566,7 +428,6 @@ def build_plan_retrieval(
                 for query in recall_queries
             ],
             "skipped_units": no_retrieval_units,
-            "reused_from_turn_ids": list(reused_units_by_turn),
         },
         "effective_recall_queries": effective_recall_queries,
         "topic_selection": topic_selection or {},
@@ -639,7 +500,6 @@ def build_plan_retrieval(
         requested_query_count=len(emitted_queries),
         selected_query_count=len(recall_queries),
         skipped_unit_ids=sorted(skipped_unit_ids),
-        reused_from_turn_ids=list(reused_units_by_turn),
         hits=recall_hits,
         misses=recall_misses,
         counts={
@@ -648,10 +508,6 @@ def build_plan_retrieval(
             "recall_queries": len(recall_queries),
             "recall_queries_emitted": len(emitted_queries),
             "recall_query_units_skipped": len(skipped_unit_ids),
-            "recall_reuse_units": sum(
-                len(set(unit_ids)) for unit_ids in reused_units_by_turn.values()
-            ),
-            "recall_reuse_sources": len(reused_units_by_turn),
             "recall_memory_hits": len(recall_memories),
             "recall_reflection_hits": len(reflection_memories),
             "recall_episode_hits": len(ranked_recalled_episodes),
@@ -695,7 +551,7 @@ def build_plan_retrieval(
             for item in goals
         ],
     )
-    if emitted_queries or reused_units_by_turn:
+    if emitted_queries:
         log_event(
             logger,
             logging.DEBUG,

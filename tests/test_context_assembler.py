@@ -27,23 +27,19 @@ from momoi.storage.memory.presentation import format_reflection_memory
 from momoi.memory.retrieval.ranking import rank_recall_items
 from momoi.runtime.turn_support import context_data_message
 from momoi.runtime.context.presentation import (
-    heartbeat_self_state_lines, recent_episode_lines, recall_context_lines, turn_label_ranges,
+    heartbeat_self_state_lines, recent_episode_lines, turn_label_ranges,
 )
 from momoi.storage.memory.presentation import format_memory
 
 
-def test_episode_catalog_and_recall_context_are_nested_xml():
+def test_episode_catalog_is_nested_xml():
     assert turn_label_ranges(["T-21", "T-22", "T-24", "T-21"]) == "T-21..T-22,T-24"
     title = '标题 </title> & "内容"'
-    queries = ['查询 </query> & 内容', '分号 ; 保留独立查询']
     episodes = recent_episode_lines([
         {"id": "ep-1", "title": title, "narrative_summary": '摘要 </summary> & "内容"', "turn_ids": ["a", "b"], "last_activity_timestamp": "2026-09-08T22:26:03+08:00"},
         {"id": "ep-2", "title": "无窗口轮次", "turn_ids": ["outside"]},
     ], {"a": "T-21", "b": "T-22"})
-    message = context_data_message(
-        ("recent_episodes", episodes),
-        ("recent_recall_context", recall_context_lines([{"turn_id": 'raw-"<&', "queries": queries}])),
-    )
+    message = context_data_message(("recent_episodes", episodes))
     root = ElementTree.fromstring(f"<context>{message['content'][0]['text']}</context>")
     entries = root.findall("recent_episodes/episode")
     assert entries[0].attrib == {"id": "ep-1", "turns": "T-21..T-22", "last_activity": "2026-09-08T22:26:03+08:00"}
@@ -53,9 +49,6 @@ def test_episode_catalog_and_recall_context_are_nested_xml():
     assert entries[1].find("summary") is not None
     assert entries[1].find("summary").text is None
     assert "<summary></summary>" in episodes
-    recall = root.find("recent_recall_context/recall")
-    assert recall.get("turn") == 'raw-"<&'
-    assert [query.text for query in recall.findall("query")] == queries
 
 
 def test_episode_catalog_without_narrative_renders_empty_summary():
@@ -259,9 +252,8 @@ class ContextAssemblerTest(unittest.TestCase):
             },
         ]
 
-        selected, reused, emitted, skipped = select_plan_recall_queries(recall_plan)
+        selected, emitted, skipped = select_plan_recall_queries(recall_plan)
 
-        self.assertEqual(reused, {})
         self.assertEqual(skipped, set())
         self.assertEqual(
             emitted,
@@ -286,150 +278,6 @@ class ContextAssemblerTest(unittest.TestCase):
                 },
             ],
         )
-
-    def test_plan_recall_reuse_does_not_repeat_search(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            store = Store(Path(directory) / "momoi.sqlite3")
-            reuse_plan = plan("unused")
-            unit = reuse_plan["intent_units"][0]
-            unit["recall"] = {
-                "mode": "reuse",
-                "from_turn_id": "prior-turn",
-            }
-            unit["recall_queries"] = []
-
-            retrieval = build_plan_retrieval(
-                store,
-                reuse_plan,
-                config(directory),
-            )
-
-            self.assertEqual(retrieval["recall_memories"], [])
-            self.assertEqual(retrieval["reflection_memories"], [])
-            self.assertEqual(
-                retrieval["query_recall"],
-                "reused_from=prior-turn units=mail",
-            )
-            self.assertEqual(retrieval["effective_recall_queries"], [])
-            store.close()
-
-    def test_plan_recall_reuse_inherits_source_evidence_and_scope(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            store = Store(Path(directory) / "momoi.sqlite3")
-            event = IncomingMessage("prior-event", "1", "老师和小桃常会亲密玩闹", 1, 1)
-            store.add_event(event)
-            memory_id = seed_memory(store, event, kind="shared", key="relationship.play", content=event.text)
-            store.begin_turn("prior-turn", "owner", ["prior-event"])
-            store.save_context_plan(
-                "prior-turn",
-                1,
-                ["prior-event"],
-                {
-                    "intent_units": [
-                        {
-                            "id": "prior",
-                            "recall": {
-                                "mode": "search",
-                                "queries": ["亲密互动|暧昧打闹|晚间玩闹"],
-                            },
-                            "recall_queries": [
-                                {
-                                    "semantic": "亲密互动|暧昧打闹|晚间玩闹",
-                                    "keywords": ["亲密互动", "暧昧打闹", "晚间玩闹"],
-                                }
-                            ],
-                            "recall_from_turn_id": "",
-                        }
-                    ]
-                },
-            )
-            store.save_context_retrieval(
-                "prior-turn",
-                1,
-                {
-                    "version": 4,
-                    "episodes": [
-                        {
-                            "episode_id": "play-history",
-                            "relation": "recalled",
-                            "is_new": False,
-                            "matches": [],
-                            "unit_ids": ["prior"],
-                            "last_activity_at": time.time(),
-                            "matched_keywords": ["晚间玩闹"],
-                            "keyword_match_count": 1,
-                            "search_score": 1.0,
-                            "semantic_score": 1.0,
-                            "matched_queries": [
-                                {
-                                    "expression": "亲密互动|暧昧打闹|晚间玩闹",
-                                    "unit_ids": ["prior"],
-                                }
-                            ],
-                            "is_recent": False,
-                        }
-                    ],
-                    "recall_memories": [
-                        {
-                            "id": memory_id,
-                            "kind": "shared",
-                            "key": "relationship.play",
-                            "content": "老师和小桃常会亲密玩闹",
-                            "unit_ids": ["prior"],
-                        }
-                    ],
-                    "reflection_memories": [{
-                        "id": 99, "kind": "profile", "key": "legacy.observation",
-                        "content": "旧版本曾召回的未验证观察", "unit_ids": ["prior"],
-                    }],
-                    "query_recall": (
-                        "queries=亲密互动|暧昧打闹|晚间玩闹\n"
-                        "hits=亲密互动|暧昧打闹|晚间玩闹"
-                    ),
-                    "effective_recall_queries": [
-                        "亲密互动|暧昧打闹|晚间玩闹"
-                    ],
-                },
-            )
-            reuse_plan = plan("unused")
-            unit = reuse_plan["intent_units"][0]
-            unit["recall"] = {
-                "mode": "reuse",
-                "from_turn_id": "prior-turn",
-            }
-            unit["recall_queries"] = []
-
-            retrieval = build_plan_retrieval(
-                store,
-                reuse_plan,
-                config(directory),
-            )
-
-            self.assertEqual(
-                retrieval["effective_recall_queries"],
-                ["亲密互动|暧昧打闹|晚间玩闹"],
-            )
-            self.assertEqual(
-                retrieval["recall_memories"],
-                [
-                    {
-                        "id": memory_id,
-                            "kind": "shared",
-                        "key": "relationship.play",
-                        "content": "老师和小桃常会亲密玩闹",
-                        "meta": {"tags": [], "scope": ""},
-                        "unit_ids": ["mail"],
-                    }
-                ],
-            )
-            self.assertEqual(retrieval["reflection_memories"], [])
-            inherited_episode = next(
-                item
-                for item in retrieval["episodes"]
-                if item.get("episode_id") == "play-history"
-            )
-            self.assertEqual(inherited_episode["unit_ids"], ["mail"])
-            store.close()
 
     def test_plan_recall_prioritizes_each_units_first_query(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -1585,7 +1433,7 @@ def test_recall_tool_context_excludes_legacy_reflection_records(tmp_path):
         }],
         'recall_status': {'queries': [{'semantic': '快递', 'keywords': ['快递'],
                                       'hits': ['memory', 'reflection']}],
-                          'skipped_units': [], 'reused_from_turn_ids': []},
+                          'skipped_units': []},
     }
     context = assemble_main_context(store, retrieval, 1000)
     assert context['memory_records'] == [{

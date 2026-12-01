@@ -325,8 +325,7 @@ def test_sidecar_keeps_owner_prefix_and_puts_protocol_in_latest_user(tmp_path):
     channel = SimpleNamespace(content_blocks=lambda _: [])
     try:
         with patch.object(daemon, 'owner_context_baseline'), \
-             patch.object(daemon, 'shared_turn_context', return_value=shared), \
-             patch.object(daemon, 'owner_context_candidates', return_value={'recent_recall_context': ''}):
+             patch.object(daemon, 'shared_turn_context', return_value=shared):
             messages, draft = daemon._phone_planner_context([event], 'now', channel)
         assert messages[:-1] == prefix
         assert messages[-1]['role'] == 'user'
@@ -363,7 +362,6 @@ def test_text_owner_and_phone_sidecar_share_prefix_system_and_tools(tmp_path):
         daemon.store.begin_turn('phone-turn', 'owner', [])
         with patch.object(daemon, 'owner_context_baseline'), \
              patch.object(daemon, 'shared_turn_context', return_value=shared), \
-             patch.object(daemon, 'owner_context_candidates', return_value={'recent_recall_context': ''}), \
              patch.object(daemon, '_run_tool_loop', side_effect=loop), \
              patch.object(daemon, '_complete_phone_batch', new_callable=AsyncMock) as phone_executor:
             await daemon._complete_batch([text], 'text-turn', daemon.channel)
