@@ -126,15 +126,3 @@ def heartbeat_self_state_lines(value: str = "{}", *, current_time: str = "") -> 
     return "\n".join(lines)
 
 
-def recall_context_lines(
-    values: list[dict[str, object]],
-) -> str:
-    lines: list[str] = []
-    for value in values:
-        turn_id = str(value.get("turn_id") or "")
-        queries = [str(item) for item in value.get("queries") or []]
-        if not turn_id or not queries:
-            continue
-        body = "".join(f"<query>{escape(query)}</query>" for query in queries)
-        lines.append(f"<recall turn={quoteattr(turn_id)}>{body}</recall>")
-    return "\n".join(lines)

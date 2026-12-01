@@ -475,7 +475,7 @@ def assemble_main_context(
             for item in retrieval.get("recall_memories") or []
         ],
         "reflection_records": [],
-        "recall_status": retrieval.get("recall_status") or {"queries": [], "skipped_units": [], "reused_from_turn_ids": []},
+        "recall_status": retrieval.get("recall_status") or {"queries": [], "skipped_units": []},
         "episode_records": episode_recall_records(store, retrieval.get("episodes"), summary_token_budget),
         "episodes": _episode_context(
             store,

@@ -178,7 +178,6 @@ class OwnerWorkflow:
         shared = self.shared_turn_context(turn_id)
         memories = shared["memories"]
         draft = TurnDraft(memory_context=memories, memory_conversation=shared["history"])
-        candidates = self.owner_context_candidates([str(row["turn_id"]) for row in shared["rows"]])
         runtime_text = pack_current_turn_context(
             self.store, "owner",
             ("workflow_contract", self._owner_system_prompt()),
@@ -199,7 +198,6 @@ class OwnerWorkflow:
              "本轮必须先实际调用过其他工具，才允许提交非空 result；"
              "没有调用工具时，即使无法执行请求也必须 result 留空。"
              "纯聊天、用户意图复述、语气建议和道歉都不是执行结果，不得提交。"),
-            ("recent_recall_context", candidates["recent_recall_context"]),
             ("triggered_episodes", triggered_episode_context(self.store, batch, wrapped=False)),
             ("triggered_memories", triggered_memory_context(
                 self.memory, batch, memories, on_injected=self._record_trigger_injections, draft=draft)),
@@ -422,9 +420,6 @@ class OwnerWorkflow:
         conversation_rows = shared["rows"]
         transcript = shared["transcript"]
         transcript_messages = shared["history"]
-        candidates = self.owner_context_candidates(
-            [str(row["turn_id"]) for row in conversation_rows],
-        )
         system = self._system(planner=True)
         injected_memories = shared["memories"]
         draft = TurnDraft(memory_context=injected_memories, memory_conversation=transcript_messages)
@@ -433,7 +428,6 @@ class OwnerWorkflow:
             ("workflow_contract", self._owner_system_prompt()),
             self.self_state_section(),
             ("runtime_directives", "\n\n".join(directives)),
-            ("recent_recall_context", candidates["recent_recall_context"]),
             ("triggered_episodes", triggered_episode_context(self.store, batch, wrapped=False)),
             ("triggered_memories", triggered_memory_context(self.memory, batch, injected_memories, on_injected=self._record_trigger_injections, draft=draft)),
         )

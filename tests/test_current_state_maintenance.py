@@ -366,7 +366,7 @@ def test_current_state_can_recall_source_owner_habit(daemon):
     daemon.submit_owner_context = AsyncMock(return_value={
         "memory_records": [{"id": 1, "kind": "profile", "key": "nap.duration", "content": "午睡通常约一小时"}],
         "recall_status": {"queries": [{"semantic": "午睡时长", "keywords": [], "hits": ["memory"]}],
-                          "skipped_units": [], "reused_from_turn_ids": []},
+                          "skipped_units": []},
         "reflection_records": [],
         "episode_records": [],
     })

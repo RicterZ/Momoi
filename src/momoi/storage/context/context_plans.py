@@ -129,61 +129,6 @@ class ContextPlanStore:
             ).fetchone()
         return self._context_plan_dict(row) if row else None
 
-    def recall_reuse_candidates(
-        self, turn_ids: list[str]
-    ) -> list[dict[str, object]]:
-        """Return only the latest recalled Turn and its effective search scope."""
-
-        ordered_ids = [turn_id for turn_id in dict.fromkeys(turn_ids) if turn_id]
-        if not ordered_ids:
-            return []
-        query_cache: dict[str, list[str]] = {}
-        resolving: set[str] = set()
-
-        def effective_queries(turn_id: str) -> list[str]:
-            cached = query_cache.get(turn_id)
-            if cached is not None:
-                return cached
-            if turn_id in resolving:
-                return []
-            resolving.add(turn_id)
-            record = self.context_plan(turn_id)
-            if record is None or record.get("state") != "recalled":
-                queries: list[str] = []
-            else:
-                retrieval = record.get("retrieval")
-                plan = record.get("plan")
-                if not isinstance(retrieval, dict) or not isinstance(plan, dict):
-                    queries = []
-                else:
-                    stored = retrieval.get("effective_recall_queries")
-                    queries = [
-                        text[:240]
-                        for query in (stored if isinstance(stored, list) else [])
-                        for text in recall_query_texts(query)[:1]
-                    ]
-                    units = [
-                        unit
-                        for unit in plan.get("intent_units") or []
-                        if isinstance(unit, dict)
-                    ]
-                    for source_turn_id in dict.fromkeys(
-                        str(unit.get("recall_from_turn_id") or "")
-                        for unit in units
-                        if unit.get("recall_from_turn_id")
-                    ):
-                        queries.extend(effective_queries(source_turn_id))
-                    queries = list(dict.fromkeys(queries))
-            resolving.discard(turn_id)
-            query_cache[turn_id] = queries
-            return queries
-
-        for turn_id in reversed(ordered_ids):
-            queries = effective_queries(turn_id)
-            if queries:
-                return [{"turn_id": turn_id, "queries": queries}]
-        return []
-
     def save_context_retrieval(
         self,
         turn_id: str,
