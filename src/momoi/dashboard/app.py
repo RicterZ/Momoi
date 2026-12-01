@@ -288,9 +288,11 @@ def create_dashboard_app(
         )
 
     async def health(_request: web.Request) -> web.Response:
+        return web.json_response({"ok": True})
+
+    async def session(_request: web.Request) -> web.Response:
         return web.json_response(
             {
-                "ok": True,
                 "version": momoi_version(),
                 "timezone": getattr(store.timezone, "key", str(store.timezone)),
             }
@@ -852,6 +854,7 @@ def create_dashboard_app(
     )
     app.router.add_post("/api/auth/token", issue_token)
     app.router.add_get("/api/health", health)
+    app.router.add_get("/api/session", session)
     app.router.add_get("/api/overview", overview)
     app.router.add_get("/api/current-state", current_state)
     app.router.add_get("/api/usage", usage)

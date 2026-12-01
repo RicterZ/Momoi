@@ -342,10 +342,9 @@ class DashboardTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(overview["balance"]["source"], "unavailable")
         self.assertEqual(overview["balance"]["total_balance"], "0")
         self.assertNotIn("mood", overview)
-        health = await (await self.client.get("/api/health", headers=auth)).json()
-        self.assertTrue(health["ok"])
-        self.assertTrue(str(health["version"]).strip())
-        self.assertEqual(health["timezone"], "UTC")
+        session = await (await self.client.get("/api/session", headers=auth)).json()
+        self.assertTrue(str(session["version"]).strip())
+        self.assertEqual(session["timezone"], "UTC")
         self.assertEqual(
             overview["heartbeat"],
             {
@@ -855,6 +854,11 @@ class DashboardTest(unittest.IsolatedAsyncioTestCase):
         response = await self.client.get("/api/metrics/requests?hours=invalid", headers=headers)
         self.assertEqual(response.status, 400)
 
+    async def test_health_is_public_probe(self) -> None:
+        response = await self.client.get("/api/health")
+        self.assertEqual(response.status, 200)
+        self.assertEqual(await response.json(), {"ok": True})
+
     async def test_api_requires_bearer_token_except_emotion_asset(self) -> None:
         memories = await (
             await self.client.get("/api/memories", headers=self._auth())
@@ -863,7 +867,7 @@ class DashboardTest(unittest.IsolatedAsyncioTestCase):
         cases = [
             ("GET", "/api/overview", None),
             ("GET", "/api/usage", None),
-            ("GET", "/api/health", None),
+            ("GET", "/api/session", None),
             ("GET", "/api/memories", None),
             ("PATCH", "/api/reflections/2026-08-13", {"summary": "改掉"}),
             ("GET", "/api/reflection-memories", None),

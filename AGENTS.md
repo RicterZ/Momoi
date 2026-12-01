@@ -41,7 +41,7 @@ Momoi 服务器通过 `ssh -p 22 root@server` 访问。正式部署入口是服�
 
 部署前完成必要测试并将待部署提交推送至 GitHub，然后通过 `ssh -p 22 root@server 'bash -e /root/docker-services/build/momoi/deploy.sh'` 执行。脚本会在服务器仓库 `git pull`、使用 `Dockerfile.chrome` 构建 `momoi` 镜像，再到 `/root/docker-services` 执行 `docker compose up --build -d`。不要绕过此入口用容器内补丁、覆盖安装文件或叠加镜像代替正式部署。
 
-部署后核对服务器 Git HEAD、容器使用的镜像、Dashboard `/api/health` 和频道连接日志。健康接口需要 Dashboard JWT，勿将令牌打印到日志。
+部署后核对服务器 Git HEAD、容器使用的镜像、Dashboard `/api/health` 和频道连接日志。健康接口公开，只返回 `{"ok": true}`；版本号和时区由需要 Dashboard JWT 的 `/api/session` 提供，勿将令牌打印到日志。
 
 # 分支清理
 
