@@ -945,7 +945,11 @@ function previewUsageApi() {
           return;
         }
         if (req.method === "GET" && path === "/api/health") {
-          json(res, { ok: true, version: "0.5.5" });
+          json(res, { ok: true });
+          return;
+        }
+        if (req.method === "GET" && path === "/api/session") {
+          json(res, { version: "0.5.5", timezone: "Asia/Shanghai" });
           return;
         }
         if (req.method === "GET" && path === "/api/settings/prompts") {

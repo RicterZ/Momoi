@@ -3221,7 +3221,7 @@ function App() {
   useEffect(() => {
     if (!token) return undefined;
     const controller = new AbortController();
-    fetch("/api/health", {
+    fetch("/api/session", {
       headers: {
         Accept: "application/json",
         Authorization: `Bearer ${token}`,
