@@ -63,7 +63,7 @@ def _finalize_bubbles(text, *, attachments, mode, channel, quote_id):
     return bubbles
 
 
-BUBBLE_STREAK_LIMIT = 3
+BUBBLE_STREAK_LIMIT = 2
 
 
 def reply_key(row, dedupe_keys):
