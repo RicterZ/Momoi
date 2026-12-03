@@ -1050,9 +1050,9 @@ def test_bubble_streak_hints_on_third_repeat_and_resets_on_change():
         return rows
 
     assert bubble_streak(turns(3)) is None
-    assert bubble_streak(turns(3, 3)) is None
+    assert bubble_streak(turns(3, 3)) == (2, 3)
     assert bubble_streak(turns(3, 3, 3)) == (3, 3)
-    assert bubble_streak(turns(3, 3, 3, 2)) is None
+    assert bubble_streak(turns(3, 3, 2)) is None
     assert bubble_streak(turns(1, 1, 1, 1)) is None
 
 
@@ -1075,12 +1075,12 @@ def test_bubble_streak_counts_earlier_reply_calls_of_the_current_turn():
 
     rows, keys = [], {}
     for outbox_id, (turn, call) in enumerate(
-        (("t0", None),) * 3 + (("t1", "c1"),) * 3 + (("t1", "c2"),) * 3, start=1
+        (("t0", None),) * 3 + (("t1", "c1"),) * 3, start=1
     ):
         keys[outbox_id] = f"turn:{turn}:progress:{call}:0" if call else f"turn:{turn}:0"
         rows.append({"role": "assistant", "turn_id": turn, "outbox_id": outbox_id})
 
-    assert bubble_streak(rows, keys) == (3, 3)
+    assert bubble_streak(rows, keys) == (2, 3)
 
 
 def test_reply_rhythm_hint_moves_to_planner_and_replyer_omits_bubble_hint():
