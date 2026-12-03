@@ -1050,9 +1050,10 @@ def test_bubble_streak_hints_on_third_repeat_and_resets_on_change():
         return rows
 
     assert bubble_streak(turns(3)) is None
-    assert bubble_streak(turns(3, 3)) == (2, 3)
+    assert bubble_streak(turns(3, 3)) is None
     assert bubble_streak(turns(3, 3, 3)) == (3, 3)
-    assert bubble_streak(turns(3, 3, 2)) is None
+    assert bubble_streak(turns(3, 3, 3, 2)) is None
+    assert bubble_streak(turns(1, 1, 1, 1)) is None
 
 
 def test_bubble_streak_counts_each_reply_call_in_a_turn():
@@ -1073,11 +1074,56 @@ def test_bubble_streak_counts_earlier_reply_calls_of_the_current_turn():
     from momoi.runtime.agent.replyer import bubble_streak
 
     rows, keys = [], {}
-    for outbox_id, (turn, call) in enumerate((("t0", None),) * 3 + (("t1", "c1"),) * 3, start=1):
+    for outbox_id, (turn, call) in enumerate(
+        (("t0", None),) * 3 + (("t1", "c1"),) * 3 + (("t1", "c2"),) * 3, start=1
+    ):
         keys[outbox_id] = f"turn:{turn}:progress:{call}:0" if call else f"turn:{turn}:0"
         rows.append({"role": "assistant", "turn_id": turn, "outbox_id": outbox_id})
 
-    assert bubble_streak(rows, keys) == (2, 3)
+    assert bubble_streak(rows, keys) == (3, 3)
+
+
+def test_reply_rhythm_hint_moves_to_planner_and_replyer_omits_bubble_hint():
+    from momoi.runtime.agent.replyer import reply_rhythm_hint
+
+    rows = []
+    ts = 1
+    for index in range(3):
+        rows.append({"id": ts, "role": "user", "turn_id": f"t{index}", "content": "hi", "created_at": ts})
+        ts += 1
+        for i in range(2):
+            rows.append({"id": ts, "role": "assistant", "turn_id": f"t{index}", "content": f"b{i}", "created_at": ts})
+            ts += 1
+    store = ReplyerStoreStub(
+        _db=empty_replyer_db(),
+        replyer_dialogue_rows=lambda channel: rows,
+        replyer_history_rows=lambda channel: rows,
+        outbox_dedupe_keys=lambda ids: {},
+        record_turn_usage=Mock(),
+        transcript_memory_context=lambda *args, **kwargs: empty_memory_state(),
+        _memory_context=lambda rows: "",
+        emotion_context=lambda: "",
+    )
+    hint = reply_rhythm_hint(store, "onebot")
+    assert "最近连续 3 次回复都是 2 个气泡" in hint
+    assert "tone_guidance" in hint
+    assert reply_rhythm_hint(store, "qq_call") == ""
+
+    seen = []
+    config = SimpleNamespace(soul_prompt_path=None, soul_prompt="测试人格", timezone="UTC", thinking_stages={})
+    request = SimpleNamespace(delivery_channel=SimpleNamespace(name="onebot"), current_events=[], turn_id="t3", round_number=1)
+
+    async def complete(system, messages, tools):
+        seen.append(messages[-1]["content"][0]["text"])
+        return ProviderResponse([{"type": "text", "text": "好的"}], [])
+
+    replyer = Replyer(config, store, SimpleNamespace(complete=complete))
+    asyncio.run(replyer.generate(
+        ToolCall("c1", "reply", {"intent": "简短回应", "tone_guidance": "1句话即可"}),
+        request,
+    ))
+    assert "<bubble_hint>" not in seen[0]
+    assert "<tone_guidance>1句话即可</tone_guidance>" in seen[0]
 
 
 def test_reply_schema_requires_tone_guidance_and_validates_facts():

@@ -7,6 +7,7 @@ from ...observability.events import log_event
 from ...observability.values import safe_preview
 from ...models import AgentReply, TurnDraft
 from ..agent import TurnExecutionSpec
+from ..agent.replyer import reply_rhythm_hint
 from ..context.current_state import pack_current_turn_context
 from ..turn_support import (
     ExternalToolTurnError,
@@ -140,6 +141,7 @@ class HeartbeatWorkflow:
                 ("scoped_memories", self.store.scoped_memory_context("heartbeat")),
                 ("workflow_contract", self._heartbeat_system_prompt(heartbeat_plan)),
                 ("autonomous_heartbeat", "\n".join(filter(None, (self.owner_idle_gap(shared), heartbeat_event)))),
+                ("reply_rhythm", reply_rhythm_hint(self.store, target_channel or self.channel.name)),
                 self.self_state_section(),
             )
 

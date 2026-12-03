@@ -63,7 +63,7 @@ def _finalize_bubbles(text, *, attachments, mode, channel, quote_id):
     return bubbles
 
 
-BUBBLE_STREAK_LIMIT = 2
+BUBBLE_STREAK_LIMIT = 3
 
 
 def reply_key(row, dedupe_keys):
@@ -74,14 +74,14 @@ def reply_key(row, dedupe_keys):
 
 
 def bubble_streak(rows, dedupe_keys=None):
-    """Return (replies, bubbles) when the latest replies repeat one bubble count."""
+    """Return (replies, bubbles) when recent replies repeat one multi-bubble count."""
     counts = {}
     for row in rows:
         if row["role"] == "assistant":
             key = reply_key(row, dedupe_keys or {})
             counts[key] = counts.get(key, 0) + 1
     replies = list(counts.values())
-    if not replies:
+    if not replies or replies[-1] <= 1:
         return None
     streak = 0
     for count in reversed(replies):
@@ -89,6 +89,27 @@ def bubble_streak(rows, dedupe_keys=None):
             break
         streak += 1
     return (streak, replies[-1]) if streak >= BUBBLE_STREAK_LIMIT else None
+
+
+def reply_rhythm_hint(store, channel: str) -> str:
+    """Read-only Planner hint when recent replies repeat one multi-bubble count."""
+    if not channel or channel == "qq_call":
+        return ""
+    dialogue_rows = getattr(store, "replyer_dialogue_rows", None)
+    if not callable(dialogue_rows):
+        return ""
+    rows = dialogue_rows(channel)
+    dedupe_keys = store.outbox_dedupe_keys(
+        [row["outbox_id"] for row in rows if row["role"] == "assistant" and row.get("outbox_id")]
+    )
+    streak = bubble_streak(rows, dedupe_keys)
+    if not streak:
+        return ""
+    return (
+        f"最近连续 {streak[0]} 次回复都是 {streak[1]} 个气泡；"
+        "生成 tone_guidance 时明确换换节奏（如改用“1句话即可”、单表情/戳一戳，或按内容自然展开），"
+        "避免机械沿用固定条数。"
+    )
 
 
 class ReplyerBase:
@@ -206,14 +227,6 @@ class Replyer(ReplyerBase):
                 "<continuation>本轮已经发过言，用户还没有新消息：顺着自己刚送达的发言往下说，"
                 "只表达 intent 中新增的部分；不重新回应历史里的用户消息，不重复刚说过的话，"
                 "也不解释为什么分多条发送。</continuation>\n"
-            )})
-        streak = bubble_streak(history_rows, self.store.outbox_dedupe_keys(
-            [row["outbox_id"] for row in history_rows if row["role"] == "assistant" and row.get("outbox_id")]
-        )) if mode == "text" else None
-        if streak:
-            blocks.append({"type": "text", "text": (
-                f"<bubble_hint>最近连续 {streak[0]} 次回复都是 {streak[1]} 个气泡，"
-                "这次按内容自然决定气泡数量，不要沿用固定条数。</bubble_hint>\n"
             )})
         blocks.append({"type": "text", "text": f"<intent>{escape(call.arguments['intent'])}</intent>"})
         tone_guidance = str(call.arguments.get("tone_guidance") or "").strip()

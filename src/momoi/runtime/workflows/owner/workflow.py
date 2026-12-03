@@ -9,6 +9,7 @@ from ....observability.events import log_event
 from ....observability.values import safe_preview
 from ....models import AgentReply, IncomingMessage, TurnDraft
 from ...agent import TurnExecutionSpec, WorkflowProtocolError
+from ...agent.replyer import reply_rhythm_hint
 from ...context.triggers import triggered_memory_context, triggered_episode_context
 from ...context.trigger_monitor import record_trigger_injections
 from ...context.current_state import pack_current_turn_context
@@ -428,6 +429,7 @@ class OwnerWorkflow:
             ("workflow_contract", self._owner_system_prompt()),
             self.self_state_section(),
             ("runtime_directives", "\n\n".join(directives)),
+            ("reply_rhythm", reply_rhythm_hint(self.store, channel.name)),
             ("triggered_episodes", triggered_episode_context(self.store, batch, wrapped=False)),
             ("triggered_memories", triggered_memory_context(self.memory, batch, injected_memories, on_injected=self._record_trigger_injections, draft=draft)),
         )

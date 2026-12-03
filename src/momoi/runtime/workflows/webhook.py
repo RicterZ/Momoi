@@ -3,6 +3,7 @@ from dataclasses import replace
 from ...channel import Channel
 from ...models import AgentReply, TurnDraft
 from ..agent import TurnExecutionSpec
+from ..agent.replyer import reply_rhythm_hint
 from ..context.current_state import pack_current_turn_context
 from ..turn_support import (
     SUBAGENT_REPORT_PROMPT_PATH,
@@ -55,6 +56,7 @@ class WebhookWorkflow:
                 ("scoped_memories", scoped_memories),
                 ("workflow_contract", _live_prompt(*contract_prompt)),
                 (task_section, "\n".join(filter(None, (prompt, self.owner_idle_gap(shared))))),
+                ("reply_rhythm", reply_rhythm_hint(self.store, channel.name)),
                 self.self_state_section(),
                 ("recent_events", recent_events),
             )

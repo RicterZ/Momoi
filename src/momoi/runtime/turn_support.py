@@ -99,6 +99,7 @@ USER_CONTEXT_SECTION_ORDER = (
     "recent_topic_reference",
     "recent_heartbeats",
     "runtime_directives",
+    "reply_rhythm",
     "self_state",
     "affinity",
     "reflection_period",
