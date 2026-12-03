@@ -5,6 +5,7 @@ from ...storage.core.timestamps import context_timestamp
 from ...observability.events import log_event
 from ...models import AgentReply, TurnDraft
 from ..agent import TurnExecutionSpec
+from ..agent.replyer import reply_rhythm_hint
 from ..context.current_state import pack_current_turn_context
 from ..context.presentation import due_goal_lines
 from ..turn_support import (
@@ -117,6 +118,7 @@ class GoalWorkflow:
                     "\n" + idle_gap if (idle_gap := self.owner_idle_gap(shared)) else ""
                 )),
                 self.self_state_section(),
+                ("reply_rhythm", reply_rhythm_hint(self.store, self.channel.name)),
                 ("recent_goals", recent_goals),
             )
 
