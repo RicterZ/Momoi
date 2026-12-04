@@ -1,7 +1,8 @@
 import asyncio
 import time
+from datetime import datetime, timezone
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import pytest
 
@@ -598,7 +599,10 @@ def test_replyer_does_not_append_runtime_prose_and_splits_bubbles(mode):
 
     async def complete(system, messages, tools):
         assert len(messages) == 2
-        assert messages[-1]['content'] == [{'type': 'text', 'text': '<intent>回应</intent>'}]
+        [block] = messages[-1]['content']
+        assert block['type'] == 'text'
+        assert block['text'].startswith('<proactive now=')
+        assert block['text'].endswith('</proactive>\n<intent>回应</intent>')
         assert [tool['name'] for tool in tools] == ['qq_poke']
         return ProviderResponse([{"type": "text", "text": "第一句\n\n第二句"}], [])
 
@@ -719,8 +723,10 @@ def test_replyer_text_and_voice_have_identical_system_and_history():
         requests.append((system, messages, tools))
         return ProviderResponse([{"type": "text", "text": "实际发言"}], [])
     replyer = Replyer(config, store, SimpleNamespace(complete=complete))
-    for mode in ("text", "voice"):
-        asyncio.run(replyer.generate(ToolCall("c", "reply", {"intent": "回应", "mode": mode}), request))
+    fixed_now = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    with patch("momoi.runtime.agent.replyer.datetime", Mock(now=lambda tz: fixed_now.astimezone(tz))):
+        for mode in ("text", "voice"):
+            asyncio.run(replyer.generate(ToolCall("c", "reply", {"intent": "回应", "mode": mode}), request))
     assert requests[0][0] == requests[1][0]
     assert requests[0][1] == requests[1][1]
     assert requests[0][2] == requests[1][2]
@@ -893,7 +899,8 @@ def test_replyer_without_target_contains_only_intent(tmp_path):
         text = str(messages)
         assert '我不是说了吗' in messages[1]['content']
         task = ElementTree.fromstring('<task>' + messages[-1]['content'][0]['text'] + '</task>')
-        assert [node.tag for node in task] == ['intent']
+        assert [node.tag for node in task] == ['proactive', 'intent']
+        assert task.find('proactive').get('now')
         assert len(messages) == 3
         assert '本次发言由' not in text
         return ProviderResponse([{'type': 'text', 'text': '路上慢点'}], [])
