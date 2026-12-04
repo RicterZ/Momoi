@@ -224,9 +224,15 @@ class Replyer(ReplyerBase):
         elif answered_at is not None:
             # Deployments may override REPLYER.md, so the tag carries its own meaning.
             blocks.append({"type": "text", "text": (
-                "<continuation>本轮已经发过言，用户还没有新消息：顺着自己刚送达的发言往下说，"
+                f'<continuation now="{now}">本轮已经发过言，用户还没有新消息：顺着自己刚送达的发言往下说，'
                 "只表达 intent 中新增的部分；不重新回应历史里的用户消息，不重复刚说过的话，"
                 "也不解释为什么分多条发送。</continuation>\n"
+            )})
+        else:
+            blocks.append({"type": "text", "text": (
+                f'<proactive now="{now}">本次没有待回复的用户消息，是你主动发起的发言：'
+                "根据 now 与历史中最近消息的时间差判断对方当前的状态，从 intent 开启新的话头，"
+                "不接着回应历史里已经回应过的消息。</proactive>\n"
             )})
         blocks.append({"type": "text", "text": f"<intent>{escape(call.arguments['intent'])}</intent>"})
         tone_guidance = str(call.arguments.get("tone_guidance") or "").strip()
