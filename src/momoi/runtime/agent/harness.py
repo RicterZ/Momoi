@@ -22,6 +22,7 @@ class TurnHarnessSpec:
     required_before_end: frozenset[str] = frozenset()
     terminal_alone: bool = True
     auto_complete: bool = False
+    recall_before_reply: bool = False
 
 
 TURN_HARNESS_SPECS = {
@@ -29,9 +30,11 @@ TURN_HARNESS_SPECS = {
     for spec in (
         TurnHarnessSpec("owner", None, None, auto_complete=True),
         TurnHarnessSpec("heartbeat", "heartbeat_begin", None, auto_complete=True,
-                        required_before_end=frozenset({"heartbeat_activity"})),
+                        required_before_end=frozenset({"heartbeat_activity"}),
+                        recall_before_reply=True),
         TurnHarnessSpec("webhook", None, None, auto_complete=True),
-        TurnHarnessSpec("subagent_report", None, None, auto_complete=True),
+        TurnHarnessSpec("subagent_report", None, None, auto_complete=True,
+                        recall_before_reply=True),
         TurnHarnessSpec("goal", None, None, auto_complete=True,
                         required_before_end=frozenset({"goal_review"})),
         TurnHarnessSpec("subagent", None, "subagent_finish", terminal_alone=False),
@@ -63,7 +66,7 @@ class TurnHarness:
     started: bool = False
     blocked_tool_names: frozenset[str] = frozenset()
     completed_tools: set[str] = field(default_factory=set)
-    heartbeat_recall_ready: bool = False
+    recall_ready: bool = False
 
     def __post_init__(self) -> None:
         self.reset()
@@ -88,11 +91,11 @@ class TurnHarness:
     def reset(self) -> None:
         self.started = self.spec.first_tool is None
         self.completed_tools.clear()
-        self.heartbeat_recall_ready = False
+        self.recall_ready = False
 
     def accept_owner_update(self) -> None:
         """Keep opening, but invalidate recall when the owner context changes."""
-        self.heartbeat_recall_ready = False
+        self.recall_ready = False
 
     def completion_error(self) -> str | None:
         if not self.started:
@@ -149,11 +152,10 @@ class TurnHarness:
             and any(name not in self.permitted_tool_names for name in names)
         ):
             return "tool_not_allowed"
-        if self.spec.stage == "heartbeat" and any(
-            name == "reply" for name in names
-        ):
-            if not self.heartbeat_recall_ready or "recall" in names:
-                return "heartbeat_recall_required_before_send"
+        if self.spec.recall_before_reply and "reply" in names:
+            # Recall must land in an earlier batch so its result can shape the reply.
+            if not self.recall_ready or "recall" in names:
+                return "recall_required_before_reply"
         first = self.spec.first_tool
         first_names = {first}
         if first is not None and not self.started:
@@ -188,10 +190,7 @@ class TurnHarness:
 
     def accept(self, tool_name: str) -> None:
         self.completed_tools.add(tool_name)
-        if self.spec.stage == "heartbeat":
-            if tool_name == "recall":
-                self.heartbeat_recall_ready = True
-            elif tool_name == "reply":
-                self.heartbeat_recall_ready = False
+        if tool_name == "recall":
+            self.recall_ready = True
         if tool_name == self.spec.first_tool:
             self.started = True

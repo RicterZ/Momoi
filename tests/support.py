@@ -53,7 +53,7 @@ class ContextAwareProvider:
         names = {str(spec.get("name") or "") for spec in tools or []}
         context = current_log_context()
         turn_id = str(context.get("turn_id", ""))
-        if (RECALL_TOOL_SPEC["name"] in names and context.get("stage") == "owner"
+        if (RECALL_TOOL_SPEC["name"] in names and context.get("stage") in {"owner", "subagent_report"}
                 and turn_id not in self.recalled_turns):
             self.recalled_turns.add(turn_id)
             return recall_response()

@@ -140,7 +140,7 @@ class AgentLoop:
                         required_before_end=frozenset({"reply"})),
                 permitted_tool_names=permitted_tools,
             )
-            harness.heartbeat_recall_ready = True  # Failure notices do not need a new recall.
+            harness.recall_ready = True  # Failure notices do not need a new recall.
             messages.append({"role": "user", "content": (
                 "[运行时通知] 本轮连续多次工具或协议错误，已触发熔断，任务执行已停止。"
                 "现在只允许 reply；此前的开场和任务流程要求不再适用。"
@@ -436,6 +436,11 @@ class AgentLoop:
                         detail = recall_correction(
                             "开场批次必须包含且只包含一个 recall；可以同时调用独立工具。"
                         )
+                    elif harness_error == "recall_required_before_reply":
+                        detail = {"message": (
+                            "本轮首次 reply 前必须先单独调用一次 recall，按要发送的内容检索"
+                            "用户的相关偏好和是否分享过；拿到结果后再决定 reply 或直接结束。"
+                        )}
                     correction.append(tool_result_block(call.id, {
                         "ok": False, "error": harness_error, **detail,
                     }))

@@ -69,9 +69,9 @@ class HeartbeatNativeTranscriptTest(unittest.IsolatedAsyncioTestCase):
                 async def complete(self, _system, messages, _tools, **_kwargs):
                     call = calls[self.calls]
                     if self.calls == 2:
-                        case.assertIn("heartbeat_recall_required_before_send", str(messages[-1]))
+                        case.assertIn("recall_required_before_reply", str(messages[-1]))
                     if self.calls == 4:
-                        case.assertIn("heartbeat_recall_required_before_send", str(messages[-1]))
+                        case.assertIn("recall_required_before_reply", str(messages[-1]))
                     self.calls += 1
                     if call is None:
                         return ProviderResponse([], [])
