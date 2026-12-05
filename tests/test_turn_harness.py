@@ -159,7 +159,7 @@ class TurnHarnessTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "heartbeat_activity"):
             TurnHarness.for_stage("heartbeat").validate_surface({"heartbeat_begin"})
 
-    def test_heartbeat_requires_separate_successful_recall_for_each_batch(self) -> None:
+    def test_heartbeat_requires_separate_recall_before_first_reply(self) -> None:
         harness = TurnHarness.for_stage("heartbeat")
         begin = ToolCall("begin", "heartbeat_begin", {})
         recall = ToolCall("recall", "recall", {})
@@ -168,19 +168,35 @@ class TurnHarnessTest(unittest.TestCase):
 
         self.assertIsNone(harness.validate([begin]))
         harness.accept("heartbeat_begin")
-        self.assertEqual(harness.validate([send]), "heartbeat_recall_required_before_send")
-        self.assertEqual(harness.validate([recall, send]), "heartbeat_recall_required_before_send")
+        self.assertEqual(harness.validate([send]), "recall_required_before_reply")
+        self.assertEqual(harness.validate([recall, send]), "recall_required_before_reply")
         harness.accept("recall")
-        self.assertEqual(harness.validate([recall, send]), "heartbeat_recall_required_before_send")
+        self.assertEqual(harness.validate([recall, send]), "recall_required_before_reply")
         self.assertIsNone(harness.validate([send, voice]))
-        self.assertIsNone(harness.validate([send]))
         harness.accept("reply")
-        harness.accept("reply")
-        self.assertEqual(harness.validate([voice]), "heartbeat_recall_required_before_send")
-        harness.accept("recall")
         self.assertIsNone(harness.validate([voice]))
         harness.accept_owner_update()
-        self.assertEqual(harness.validate([send]), "heartbeat_recall_required_before_send")
+        self.assertEqual(harness.validate([send]), "recall_required_before_reply")
+
+    def test_subagent_report_requires_recall_before_first_reply(self) -> None:
+        harness = TurnHarness.for_stage("subagent_report")
+        send = ToolCall("send", "reply", {})
+
+        self.assertEqual(harness.validate([send]), "recall_required_before_reply")
+        self.assertIsNone(harness.completion_error())
+        harness.accept("recall")
+        self.assertIsNone(harness.validate([send]))
+        harness.accept("reply")
+        self.assertIsNone(harness.validate([send]))
+
+    def test_owner_webhook_and_goal_reply_without_recall(self) -> None:
+        for stage in ("owner", "webhook", "goal"):
+            with self.subTest(stage=stage):
+                harness = TurnHarness.for_stage(stage)
+                self.assertNotEqual(
+                    harness.validate([ToolCall("send", "reply", {})]),
+                    "recall_required_before_reply",
+                )
 
 
     def test_terminal_tool_must_be_alone_for_every_stage(self) -> None:
