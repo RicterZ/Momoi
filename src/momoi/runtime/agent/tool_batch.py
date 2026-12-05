@@ -35,7 +35,12 @@ from ..tool_contracts.subagent import PLANNER_SUBAGENT_TOOL_NAMES
 
 logger = logging.getLogger("momoi.runtime.turns")
 # Only the live result carries this; historical replay strips it (transcript/results.py).
-REPLY_REVIEW = "对照意图和用户当前要求检查 bubbles，再决定补充、修正、继续下一拍、等待或结束。"
+REPLY_REVIEW = (
+    "读完已送达的 bubbles，对照本轮目标判断进度（单拍说完≠本轮完成）："
+    "若用户要求自主推进/持续说完/走到某目标，且刚才只是起手、表态或中途一步，"
+    "不要等用户接话，顺着刚发出的内容继续调用 reply 推进下一拍；"
+    "有缺漏或错误则补充/修正；仅当目标已真正完成或确需用户新输入时再结束。"
+)
 PARALLEL_HISTORY_READS = frozenset({
     "episode_search", "episode_read",
 })
