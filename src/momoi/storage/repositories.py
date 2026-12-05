@@ -22,11 +22,12 @@ class RepositoryFacade:
     def attach_subagent_turn(self, task_id: str, turn_id: str) -> None:
         return self.subagents.attach_subagent_turn(task_id, turn_id)
 
-    def add_subagent_report(self, task_id: str, progress: str) -> dict[str, Any]:
-        return self.subagents.add_subagent_report(task_id, progress)
+    def add_subagent_report(self, task_id: str, progress: str, artifacts=None) -> dict[str, Any]:
+        return self.subagents.add_subagent_report(task_id, progress, artifacts)
 
-    def finish_subagent_task(self, task_id: str, outcome: str, summary: str, output_refs: list[str]) -> dict[str, Any] | None:
-        return self.subagents.finish_subagent_task(task_id, outcome, summary, output_refs)
+    def finish_subagent_task(self, task_id: str, outcome: str, summary: str, output_refs: list[str],
+                             artifacts=None) -> dict[str, Any] | None:
+        return self.subagents.finish_subagent_task(task_id, outcome, summary, output_refs, artifacts)
 
     def cancel_subagent_task(self, task_id: str, channel: str) -> dict[str, Any]:
         return self.subagents.cancel_subagent_task(task_id, channel)

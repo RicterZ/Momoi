@@ -733,6 +733,11 @@ def _add_subagent_notifications(database):
                      "WHERE status NOT IN ('queued','running')")
 
 
+def _add_subagent_artifacts(database):
+    if "artifacts_json" not in _columns(database, "subagent_tasks"):
+        database.execute("ALTER TABLE subagent_tasks ADD COLUMN artifacts_json TEXT NOT NULL DEFAULT '[]'")
+
+
 def _add_memory_metadata(database):
     if "meta_json" not in _columns(database, "memories"):
         database.execute("ALTER TABLE memories ADD COLUMN meta_json TEXT NOT NULL DEFAULT '{}'")
@@ -1024,6 +1029,7 @@ MIGRATIONS: tuple[Migration, ...] = (
     _clear_runtime_archive_triggers,
     _add_episode_relation_review_generation,
     _unify_episode_summaries,
+    _add_subagent_artifacts,
 )
 SCHEMA_VERSION = len(MIGRATIONS)
 

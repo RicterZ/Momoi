@@ -8,6 +8,8 @@ from ..models import IncomingMessage
 
 MIRRORED_CHANNELS = ("onebot", "wechaty", "weixin")
 MIRRORED_CHANNEL_SQL = ", ".join("?" for _ in MIRRORED_CHANNELS)
+STORED_IMAGE_SQL = ("json_extract(CASE WHEN json_valid(o.payload_json) THEN o.payload_json ELSE '{}' END, "
+                    "'$.segments[0].data.image_id')")
 
 
 def register_chat_routes(app, store, runtime):
@@ -33,7 +35,8 @@ def register_chat_routes(app, store, runtime):
                         WHEN o.state IN ('pending','sending') THEN 'queued'
                         WHEN o.state='superseded' THEN 'cancelled'
                         WHEN o.state='failed' THEN 'failed' ELSE 'uncertain' END,
-                   CASE WHEN o.media_path IS NOT NULL THEN o.id ELSE NULL END, o.kind, o.turn_id, o.target_channel
+                   CASE WHEN o.media_path IS NOT NULL OR {STORED_IMAGE_SQL} IS NOT NULL THEN o.id ELSE NULL END,
+                   o.kind, o.turn_id, o.target_channel
                    FROM outbox o JOIN turns t ON t.id=o.turn_id
                    LEFT JOIN messages m ON m.outbox_id=o.id
                    LEFT JOIN turn_progress p ON p.turn_id=o.turn_id
@@ -94,13 +97,19 @@ def register_chat_routes(app, store, runtime):
         except ValueError:
             raise web.HTTPNotFound() from None
         row = store._db.execute(
-            f"""SELECT media_path FROM outbox WHERE id=? AND (
-                target_channel='dashboard' OR (target_channel IN ({MIRRORED_CHANNEL_SQL}) AND state='sent')
+            f"""SELECT o.media_path, {STORED_IMAGE_SQL} FROM outbox o WHERE o.id=? AND (
+                o.target_channel='dashboard' OR (o.target_channel IN ({MIRRORED_CHANNEL_SQL}) AND o.state='sent')
             )""",
             (identifier, *MIRRORED_CHANNELS),
         ).fetchone()
-        if row is None or not row[0]:
+        if row is None or not (row[0] or row[1]):
             raise web.HTTPNotFound()
+        if not row[0]:
+            stored = store.read_image_bytes(row[1])
+            if stored is None:
+                raise web.HTTPNotFound()
+            return web.Response(body=stored[1], content_type=stored[0],
+                                headers={"X-Content-Type-Options": "nosniff"})
         workspace = store._workspace
         path = Path(row[0])
         path = (path if path.is_absolute() else workspace / path).resolve()

@@ -23,6 +23,7 @@ from ..turn_support import (
     tool_result_block,
 )
 from ...tools.validation import validate_tool_arguments
+from ..parsing import parse_bubbles
 from .delivery import latest_delivery_context
 from .harness import TurnHarness
 from .protocol import assistant_history_message
@@ -140,6 +141,10 @@ def subagent_view(task: dict[str, Any], *, detail: bool = False) -> dict[str, An
     if detail:
         view.update(task=task["task"], reports=[item["progress"] for item in task["reports"]],
                     output_refs=task["output_refs"])
+        artifacts = [*(item for report in task["reports"] for item in report.get("artifacts", [])),
+                     *task.get("artifacts", [])]
+        if detail and artifacts:
+            view["artifacts"] = artifacts
     return view
 
 
@@ -316,6 +321,10 @@ class ToolBatchExecutor:
             )
         return result
 
+    def _attachment_error(self, attachments: Any) -> str | None:
+        bubbles, error = parse_bubbles({"bubbles": attachments})
+        return error if bubbles is None else self.bubble_delivery.policy.validate_media(bubbles)
+
     async def _reply(
         self, call: ToolCall, request: ToolBatchRequest, batch: _BatchEffects,
         *, first_call_reply: bool,
@@ -341,6 +350,11 @@ class ToolBatchExecutor:
                       "message": "当前渠道无法发送语音，请使用 reply(mode=text)。"}
         elif self.replyer is None:
             result = {"ok": False, "error": "replyer_unavailable"}
+        elif call.arguments.get("attachments") and (
+            attachment_error := self._attachment_error(call.arguments["attachments"])
+        ):
+            result = {"ok": False, "error": attachment_error, "bubbles": [],
+                      "message": "附件无效，本次回应没有生成也没有发送任何内容；修正附件后再回应，不要声称已发送。"}
         else:
             try:
                 reply_request = replace(request, delivery_channel=target,

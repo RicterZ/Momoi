@@ -41,6 +41,26 @@ SUBAGENT_MESSAGE = {
         "message": {"type": "string", "minLength": 1, "maxLength": 2000},
     }, "required": ["task_id", "message"], "additionalProperties": False},
 }
+ARTIFACT_KINDS = ("image", "file", "video", "audio")
+MAX_ARTIFACTS = 10
+ARTIFACT_ITEM_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "kind": {"enum": list(ARTIFACT_KINDS)},
+        "image_id": {"type": "string", "minLength": 1,
+                     "description": "图片库中的图片 id（如 MCP 工具返回的图片），仅 kind=image，与 path 二选一。"},
+        "path": {"type": "string", "minLength": 1,
+                 "description": "任务 workdir 内本地文件的绝对路径，与 image_id 二选一。"},
+        "label": {"type": "string", "minLength": 1, "maxLength": 200, "description": "简短说明，如“微博登录二维码”。"},
+    },
+    "required": ["kind", "label"],
+    "additionalProperties": False,
+}
+ARTIFACTS_PROPERTY = {
+    "type": "array", "minItems": 1, "maxItems": MAX_ARTIFACTS, "items": ARTIFACT_ITEM_SCHEMA,
+    "description": "需要交给派发者查看或转发给用户的图片、文件等产物；派发者会拿到可直接发送的附件引用。",
+}
+
 SUBAGENT_REPORT = {
     "name": "subagent_report",
     "description": (
@@ -50,6 +70,7 @@ SUBAGENT_REPORT = {
     "input_schema": {"type": "object", "properties": {
         "progress": {"type": "string", "minLength": 1, "maxLength": 1000},
         "reply_to": {"type": "string", "minLength": 1},
+        "artifacts": ARTIFACTS_PROPERTY,
     }, "required": ["progress"], "additionalProperties": False},
 }
 SUBAGENT_BLOCK = {
@@ -64,6 +85,7 @@ SUBAGENT_BLOCK = {
                    "description": "缺什么、为什么需要，以及已经完成的部分。"},
         "timeout_seconds": {"type": "integer", "minimum": 30, "maximum": 900,
                             "description": "最长等待秒数，默认 600。"},
+        "artifacts": ARTIFACTS_PROPERTY,
     }, "required": ["reason"], "additionalProperties": False},
 }
 SUBAGENT_FINISH = {
@@ -76,6 +98,7 @@ SUBAGENT_FINISH = {
         "outcome": {"enum": ["succeeded", "failed"]},
         "summary": {"type": "string", "minLength": 1, "maxLength": 6000},
         "output_refs": {"type": "array", "maxItems": 20, "items": {"type": "string"}},
+        "artifacts": ARTIFACTS_PROPERTY,
     }, "required": ["outcome", "summary", "output_refs"], "additionalProperties": False},
 }
 

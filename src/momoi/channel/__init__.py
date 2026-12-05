@@ -13,7 +13,7 @@ from ..models import IncomingMessage, OwnerInputStatus
 ChannelMessage = str | dict[str, Any]
 VOICE_MESSAGE_PREFIX = "[语音消息] "
 _SEGMENT_TYPE = re.compile(r"^[a-zA-Z0-9_-]{1,40}$")
-_MEDIA_TYPES = {"image", "file", "video", "audio", "record"}
+_MEDIA_TYPES = MEDIA_TYPES = frozenset({"image", "file", "video", "audio", "record"})
 # OneBot gateways can attach a caption to images, but file/video/audio drop sibling
 # text if they share one send_private_msg. Keep those media types alone.
 _EXCLUSIVE_MEDIA_TYPES = {"file", "video", "audio", "record"}
@@ -164,6 +164,22 @@ def render_channel_message(message: dict[str, Any]) -> str:
     return _render_segments(message.get("segments") or [])
 
 
+def iter_segments(message: dict[str, Any]):
+    """Yield every segment of a normalized message, including forward node content."""
+    if message.get("action") == "forward":
+        for node in message.get("nodes") or []:
+            yield from (node.get("data") or {}).get("content") or []
+    else:
+        yield from message.get("segments") or []
+
+
+def stored_image_ids(message: dict[str, Any]) -> list[str]:
+    return [
+        segment["data"]["image_id"] for segment in iter_segments(message)
+        if segment.get("type") == "image" and isinstance((segment.get("data") or {}).get("image_id"), str)
+    ]
+
+
 def media_path(message: dict[str, Any]) -> str | None:
     if message.get("action") != "message":
         return None
@@ -197,7 +213,16 @@ def _normalize_segments(value: object) -> list[dict[str, Any]]:
             if has_blank_line(text):
                 raise ValueError("blank_lines_must_be_separate_bubbles")
             data["text"] = text.strip()
-        if kind in _MEDIA_TYPES and not isinstance(data.get("file"), str):
+        if "image_id" in data:
+            if kind != "image":
+                raise ValueError("image_id_only_supported_for_image")
+            if "file" in data:
+                raise ValueError("image_segment_file_and_image_id_conflict")
+            image_id = data["image_id"]
+            if not isinstance(image_id, str) or not image_id.strip():
+                raise ValueError("media_segment_requires_file")
+            data["image_id"] = image_id.strip()
+        elif kind in _MEDIA_TYPES and not (isinstance(data.get("file"), str) and data["file"].strip()):
             raise ValueError("media_segment_requires_file")
         item = {"type": kind, "data": data}
         if "send_as" in segment:

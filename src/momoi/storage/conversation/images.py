@@ -61,13 +61,22 @@ class ImageStore:
             identifiers.append(identifier)
         return identifiers
 
-    def read_image(self, identifier: str) -> dict[str, Any] | None:
+    def has_image(self, identifier: str) -> bool:
+        return isinstance(identifier, str) and self._db.execute(
+            "SELECT 1 FROM visual_images WHERE id=?", (identifier,)
+        ).fetchone() is not None
+
+    def read_image_bytes(self, identifier: str) -> tuple[str, bytes] | None:
         row = self._db.execute(
             "SELECT media_type, data FROM visual_images WHERE id=?", (identifier,)
         ).fetchone()
-        if row is None:
+        return None if row is None else (row["media_type"], bytes(row["data"]))
+
+    def read_image(self, identifier: str) -> dict[str, Any] | None:
+        stored = self.read_image_bytes(identifier)
+        if stored is None:
             return None
-        return image_block(row["media_type"], base64.b64encode(row["data"]).decode("ascii"))
+        return image_block(stored[0], base64.b64encode(stored[1]).decode("ascii"))
 
     def read_image_file(self, path: str) -> dict[str, Any] | str:
         try:

@@ -4,11 +4,13 @@ One Worker runs at a time, concurrently with Planner turns. Progress reports
 and the final result wake a Planner turn, which decides what to tell the user.
 """
 import asyncio
+import json
 import logging
 import math
 from collections import deque
 from datetime import datetime
 from importlib.resources import files
+from pathlib import Path
 from time import time
 from typing import Any
 from uuid import uuid4
@@ -21,7 +23,7 @@ from ...models import TurnDraft
 from ...observability.events import log_event
 from ...tools.contracts.skills import SKILL_TOOL_POLICY
 from ..agent import AgentWorkflow, TurnExecutionSpec
-from ..tool_contracts.subagent import WORKER_SUBAGENT_TOOL_NAMES
+from ..tool_contracts.subagent import ARTIFACT_KINDS, MAX_ARTIFACTS, WORKER_SUBAGENT_TOOL_NAMES
 from ..turn_support import live_prompt
 
 logger = logging.getLogger("momoi.runtime.turns")
@@ -68,6 +70,56 @@ def worker_practices_text(rows) -> str:
     return ("\n<practices>\n以往同类任务里验证过的做法，适用时照做；与任务要求冲突时以任务为准。\n"
             + "\n".join(items) + "\n</practices>")
 
+def validate_worker_artifacts(raw: Any, store: Any, workdir: Path) -> tuple[list[dict[str, str]], dict | None]:
+    """Normalize Worker artifacts; each must already be deliverable by the sending layer."""
+    if raw is None:
+        return [], None
+    if not isinstance(raw, list) or not 1 <= len(raw) <= MAX_ARTIFACTS:
+        return [], {"ok": False, "error": "invalid_artifacts"}
+    root = workdir.resolve()
+    artifacts = []
+    for item in raw:
+        if not isinstance(item, dict) or set(item) - {"kind", "image_id", "path", "label"}:
+            return [], {"ok": False, "error": "invalid_artifact"}
+        kind, label = item.get("kind"), item.get("label")
+        label = " ".join(label.split()) if isinstance(label, str) else ""
+        if kind not in ARTIFACT_KINDS or not label or len(label) > 200:
+            return [], {"ok": False, "error": "invalid_artifact"}
+        if ("image_id" in item) == ("path" in item):
+            return [], {"ok": False, "error": "artifact_requires_image_id_or_path"}
+        if "image_id" in item:
+            image_id = item["image_id"]
+            if kind != "image" or not isinstance(image_id, str) or not store.has_image(image_id):
+                return [], {"ok": False, "error": "invalid_artifact_image_id", "image_id": image_id}
+            artifacts.append({"kind": kind, "image_id": image_id, "label": label})
+            continue
+        if not isinstance(item["path"], str) or not item["path"].strip():
+            return [], {"ok": False, "error": "artifact_file_not_found", "path": item["path"]}
+        resolved = Path(item["path"]).expanduser().resolve()
+        if not resolved.is_relative_to(root):
+            return [], {"ok": False, "error": "artifact_outside_workdir", "path": item["path"],
+                        "workdir": str(root)}
+        if not resolved.is_file():
+            return [], {"ok": False, "error": "artifact_file_not_found", "path": item["path"]}
+        artifacts.append({"kind": kind, "path": str(resolved), "label": label})
+    return artifacts, None
+
+
+def artifact_attachment(artifact: dict[str, str]) -> dict[str, Any]:
+    data = {"image_id": artifact["image_id"]} if "image_id" in artifact else {"file": artifact["path"]}
+    return {"segments": [{"type": artifact["kind"], "data": data}]}
+
+
+def format_artifacts(artifacts: list[dict[str, str]]) -> list[str]:
+    if not artifacts:
+        return []
+    return ["交回产物（发给用户时把对应片段原样放进 reply 的 attachments；没放进去就没有发送）："] + [
+        f"- [{item['kind']}] {item['label']}："
+        + json.dumps(artifact_attachment(item), ensure_ascii=False)
+        for item in artifacts
+    ]
+
+
 def _format_worker_transcript_record(task: dict[str, Any]) -> str:
     lines = [
         f"Task: {task['id']} 「{task['title']}」 ({task['status']})",
@@ -75,6 +127,8 @@ def _format_worker_transcript_record(task: dict[str, Any]) -> str:
     ]
     if task.get("output_refs"):
         lines.append("Output refs: " + ", ".join(str(ref) for ref in task["output_refs"]))
+    if task.get("artifacts"):
+        lines.append("Artifacts: " + json.dumps(task["artifacts"], ensure_ascii=False))
     return "\n".join(lines)
 
 
@@ -184,6 +238,11 @@ class SubagentWorkflow:
         async def handle(call):
             nonlocal finished
             args = call.arguments
+            artifacts, artifact_error = validate_worker_artifacts(
+                args.get("artifacts"), self.store, self.tool_executor.artifact_root,
+            )
+            if artifact_error is not None:
+                return artifact_error
             if call.name == "subagent_report":
                 progress = args.get("progress")
                 if not isinstance(progress, str) or not progress.strip() or len(progress) > 1000:
@@ -192,15 +251,17 @@ class SubagentWorkflow:
                 if reply_to is not None and reply_to not in delivered:
                     return {"ok": False, "error": "unknown_message_id"}
                 try:
-                    self.store.add_subagent_report(task_id, progress.strip())
+                    self.store.add_subagent_report(task_id, progress.strip(), artifacts)
                 except ValueError:
                     return {"ok": False, "error": "task_not_running"}
                 if reply_to is not None:
                     self._wake_planner_for_subagent(
                         task, turn_id, "reply", progress.strip(), question=delivered.pop(reply_to),
+                        artifacts=artifacts,
                     )
                 else:
-                    self._wake_planner_for_subagent(task, turn_id, "progress", progress.strip())
+                    self._wake_planner_for_subagent(task, turn_id, "progress", progress.strip(),
+                                                    artifacts=artifacts)
                 return {"ok": True, "message": "已转达派发者，继续执行任务。"}
             if call.name == "subagent_block":
                 reason = args.get("reason")
@@ -210,11 +271,11 @@ class SubagentWorkflow:
                 if not isinstance(timeout, int) or not 30 <= timeout <= SUBAGENT_BLOCK_MAX_SECONDS:
                     return {"ok": False, "error": "invalid_timeout"}
                 try:
-                    self.store.add_subagent_report(task_id, "阻塞：" + reason.strip())
+                    self.store.add_subagent_report(task_id, "阻塞：" + reason.strip(), artifacts)
                 except ValueError:
                     return {"ok": False, "error": "task_not_running"}
                 inbox_signal.clear()
-                self._wake_planner_for_subagent(task, turn_id, "blocked", reason.strip())
+                self._wake_planner_for_subagent(task, turn_id, "blocked", reason.strip(), artifacts=artifacts)
                 if not inbox:
                     try:
                         await asyncio.wait_for(inbox_signal.wait(), timeout)
@@ -237,7 +298,7 @@ class SubagentWorkflow:
                     "tool_result_unavailable", "invalid_tool_result_cursor",
                 }:
                     return {"ok": False, "error": "invalid_output_ref", "ref": ref}
-            record = self.store.finish_subagent_task(task_id, outcome, summary.strip(), refs)
+            record = self.store.finish_subagent_task(task_id, outcome, summary.strip(), refs, artifacts)
             finished = record or self.store.subagent_task(task_id)
             return {"ok": True, "status": finished["status"]}
 
@@ -330,9 +391,11 @@ class SubagentWorkflow:
     def _wake_planner_for_subagent(
         self, task: dict[str, Any], worker_turn_id: str, kind: str, progress: str,
         *, question: str = "", unread: list[str] | None = None,
+        artifacts: list[dict[str, str]] | None = None,
     ) -> None:
         current = self.store.subagent_task(task["id"]) or task
         if kind == "finished":
+            artifacts = current.get("artifacts") or []
             lines = [
                 f"Worker 任务「{current['title']}」（task_id={current['id']}）已结束，状态：{current['status']}。",
                 "结果：" + str(current.get("summary") or ""),
@@ -360,6 +423,7 @@ class SubagentWorkflow:
                 f"Worker 任务「{current['title']}」（task_id={current['id']}）仍在执行，阶段汇报：{progress}",
                 "判断是否值得告诉用户这条进展；没有必要时不回复，Worker 会继续执行。",
             ]
+        lines.extend(format_artifacts(artifacts or []))
         heartbeat_turn_id = (
             current["source_turn_id"]
             if kind == "finished" and self.store.heartbeat_awaiting_worker(current["source_turn_id"]) else ""
