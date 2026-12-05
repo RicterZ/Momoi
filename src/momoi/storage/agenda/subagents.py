@@ -13,7 +13,7 @@ CREATE TABLE IF NOT EXISTS subagent_tasks (
  status TEXT NOT NULL CHECK (status IN (
   'queued', 'running', 'succeeded', 'failed', 'blocked', 'cancelled')),
  turn_id TEXT, reports_json TEXT NOT NULL DEFAULT '[]',
- summary TEXT, output_refs_json TEXT NOT NULL DEFAULT '[]',
+ summary TEXT, output_refs_json TEXT NOT NULL DEFAULT '[]', artifacts_json TEXT NOT NULL DEFAULT '[]',
  created_at REAL NOT NULL, started_at REAL, finished_at REAL, updated_at REAL NOT NULL,
  notified_at REAL,
  UNIQUE(source_turn_id, title)
@@ -36,6 +36,7 @@ class SubagentRepository:
         task = dict(row)
         task["reports"] = json.loads(task.pop("reports_json") or "[]")
         task["output_refs"] = json.loads(task.pop("output_refs_json") or "[]")
+        task["artifacts"] = json.loads(task.pop("artifacts_json", None) or "[]")
         if task["status"] == "queued":
             task["queue_position"] = self._queue_position(task)
         return task
@@ -111,28 +112,35 @@ class SubagentRepository:
                 (turn_id, time.time(), task_id),
             )
 
-    def add_subagent_report(self, task_id: str, progress: str) -> dict[str, Any]:
+    def add_subagent_report(
+        self, task_id: str, progress: str, artifacts: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
         with transaction(self._db):
             task = self.subagent_task(task_id)
             if task is None or task["status"] != "running":
                 raise ValueError("task is not running")
-            reports = [*task["reports"], {"at": time.time(), "progress": progress}]
+            report = {"at": time.time(), "progress": progress, **({"artifacts": artifacts} if artifacts else {})}
+            reports = [*task["reports"], report]
             self._db.execute(
                 "UPDATE subagent_tasks SET reports_json=?, updated_at=? WHERE id=?",
                 (json.dumps(reports[-20:], ensure_ascii=False), time.time(), task_id),
             )
         return self.subagent_task(task_id)
 
-    def finish_subagent_task(self, task_id: str, outcome: str, summary: str, output_refs: list[str]) -> dict[str, Any] | None:
+    def finish_subagent_task(
+        self, task_id: str, outcome: str, summary: str, output_refs: list[str],
+        artifacts: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any] | None:
         """Record a final outcome; returns None when the task already ended."""
         if outcome not in FINAL_STATUSES:
             raise ValueError("invalid outcome")
         now = time.time()
         with transaction(self._db):
             updated = self._db.execute(
-                """UPDATE subagent_tasks SET status=?, summary=?, output_refs_json=?,
+                """UPDATE subagent_tasks SET status=?, summary=?, output_refs_json=?, artifacts_json=?,
                    finished_at=?, updated_at=? WHERE id=? AND status IN ('queued','running')""",
-                (outcome, summary, json.dumps(output_refs, ensure_ascii=False), now, now, task_id),
+                (outcome, summary, json.dumps(output_refs, ensure_ascii=False),
+                 json.dumps(artifacts or [], ensure_ascii=False), now, now, task_id),
             ).rowcount
         return self.subagent_task(task_id) if updated else None
 

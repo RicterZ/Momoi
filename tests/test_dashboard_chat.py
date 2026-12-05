@@ -122,6 +122,23 @@ class DashboardChatTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status, 200)
         self.assertEqual(await response.read(), b'example-image')
 
+    async def test_stored_image_reply_is_listed_and_served(self):
+        self.client.session.headers['Authorization'] = self.auth
+        self.store.begin_turn('stored-image-turn', 'owner', [])
+        with self.store._db:
+            identifier = self.store.register_images([{'type': 'image', 'data': {
+                'file': 'base64://iVBORw0KGgpxcg==', 'media_type': 'image/png'}}])[0]
+        self.store.queue_progress('stored-image-turn', 'qr', [
+            {'action': 'message', 'segments': [{'type': 'image', 'data': {'image_id': identifier}}]},
+        ], 'dashboard')
+        row = self.store.due_outbox()[0]
+        reply = (await (await self.client.get('/api/chat/messages')).json())['messages'][-1]
+        self.assertEqual(reply['media_id'], row.id)
+        response = await self.client.get(f'/api/chat/media/{row.id}')
+        self.assertEqual(response.status, 200)
+        self.assertEqual(response.content_type, 'image/png')
+        self.assertEqual(await response.read(), b'\x89PNG\r\n\x1a\nqr')
+
     async def test_live_reply_delivery_and_media_access(self):
         self.client.session.headers['Authorization'] = self.auth
         now = time.time()

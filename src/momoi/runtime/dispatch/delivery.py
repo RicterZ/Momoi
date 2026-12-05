@@ -1,9 +1,13 @@
 import asyncio
+import base64
+import copy
 import logging
 import random
 from time import monotonic
 
-from ...channel import AmbiguousSend, NotConnected, SendInterrupted, SendRejected
+from ...channel import (
+    AmbiguousSend, NotConnected, SendInterrupted, SendRejected, iter_segments, stored_image_ids,
+)
 from ...observability.events import TRACE, log_event
 from ...observability.values import safe_preview
 from ...policies import DaemonPolicy
@@ -35,6 +39,27 @@ def _is_attachment(payload: dict | None) -> bool:
     if payload.get("action") == "forward":
         return True
     return any(segment.get("type") not in {"text", "reply", "at"} for segment in payload.get("segments") or [])
+
+
+def materialize_stored_images(payload: dict, store) -> dict:
+    """Resolve image-store references just before sending; the outbox keeps only ids."""
+    if not stored_image_ids(payload):
+        return payload
+    payload = copy.deepcopy(payload)
+    for segment in iter_segments(payload):
+        data = segment.get("data") or {}
+        if segment.get("type") != "image" or "image_id" not in data:
+            continue
+        stored = store.read_image_bytes(data["image_id"])
+        if stored is None:
+            raise SendRejected(f"image_not_found: {data['image_id']}")
+        media_type, raw = stored
+        segment["data"] = {
+            **{key: value for key, value in data.items() if key != "image_id"},
+            "file": "base64://" + base64.b64encode(raw).decode("ascii"),
+            "media_type": media_type,
+        }
+    return payload
 
 
 class OutboxWorker:
@@ -166,6 +191,8 @@ class OutboxWorker:
                         payload = row.payload
                         if row.text.startswith("emotion://") and payload is not None:
                             payload = {**payload, "emotion_slug": row.text[len("emotion://"):]}
+                        if payload is not None:
+                            payload = materialize_stored_images(payload, self.store)
                         native_message_id = await channel.send_message(
                             payload
                             or {

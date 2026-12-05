@@ -6,9 +6,13 @@ import unicodedata
 from collections import OrderedDict
 from dataclasses import dataclass
 from difflib import SequenceMatcher
+from pathlib import Path
 from typing import Any
 
-from ...channel import Channel, ChannelMessage, normalize_channel_message, render_channel_message
+from ...channel import (
+    MEDIA_TYPES, Channel, ChannelMessage, iter_segments, normalize_channel_message,
+    render_channel_message,
+)
 from ...integrations.contracts.tts import AudioOutput, TTSError, TTSProvider
 from ...storage.delivery.emotions import EMOTION_PREFIX, emotion_slug
 from ...storage.delivery.actions import QQ_POKE_MARKER
@@ -87,6 +91,26 @@ class DeliveryPolicy:
                 return "emotion_directive_must_be_a_standalone_bubble"
             if self.store.emotion(slug) is None:
                 return "unknown_emotion_slug"
+        return None
+
+    def validate_media(self, messages: list[ChannelMessage]) -> str | None:
+        """Reject attachments that cannot be delivered before any words are queued."""
+        for message in messages:
+            if isinstance(message, str):
+                continue
+            for segment in iter_segments(normalize_channel_message(message)):
+                if segment.get("type") not in MEDIA_TYPES:
+                    continue
+                data = segment.get("data") or {}
+                if "image_id" in data:
+                    if not self.store.has_image(data["image_id"]):
+                        return "unknown_image_id"
+                    continue
+                source = data.get("file")
+                if (isinstance(source, str)
+                        and not source.startswith(("http://", "https://", "base64://"))
+                        and not Path(source.removeprefix("file://")).expanduser().is_file()):
+                    return "media_file_not_found"
         return None
 
 
@@ -289,7 +313,7 @@ class BubbleDelivery:
             )
         bubbles, error = parse_bubbles(call.arguments, allow_paragraphs=allow_paragraphs)
         if bubbles is not None:
-            error = self.policy.validate_emotions(bubbles)
+            error = self.policy.validate_emotions(bubbles) or self.policy.validate_media(bubbles)
             if error is not None:
                 bubbles = None
         if bubbles is None:

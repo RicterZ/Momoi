@@ -72,6 +72,7 @@ def test_real_worker_media_receipt_reaches_planner(tmp_path, source):
     install_scripted_replyer(daemon)
     daemon.bubble_delivery.wait_reply = BubbleDelivery.wait_reply.__get__(daemon.bubble_delivery)
     image = str(tmp_path / 'photo.png') if source == 'local' else 'https://example.com/photo.png'
+    (tmp_path / 'photo.png').write_bytes(b'\x89PNG\r\n\x1a\n')
     media = {'segments': [{'type': 'image', 'data': {'file': image}}]}
     sent = []
     observed = []

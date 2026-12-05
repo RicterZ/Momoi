@@ -13,7 +13,8 @@ SEGMENT_SCHEMA: dict[str, Any] = {
         "data": {
             "type": "object",
             "description": (
-                '负载内容：文本使用 text；回复使用 id；媒体使用 file 并附带本地路径、HTTP(S) URL 或 base64 资源。'
+                '负载内容：文本使用 text；回复使用 id；媒体使用 file 并附带本地路径、HTTP(S) URL 或 base64 资源；'
+                '图像也可改用 image_id 引用图片库中的图片（如 MCP 工具返回或收到的图片），file 与 image_id 二选一。'
             ),
         },
     },

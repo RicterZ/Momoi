@@ -30,12 +30,13 @@ def response_text(content):
 def _finalize_bubbles(text, *, attachments, mode, channel, quote_id):
     bubbles = [part for part in (strip_media_annotations(part) for part in text.split("\n\n")) if part]
     sources = {
-        str(segment.get("data", {}).get("file"))
+        str(segment["data"][key])
         for attachment in attachments or []
         if isinstance(attachment, dict)
         for segment in attachment.get("segments") or []
         if isinstance(segment, dict) and isinstance(segment.get("data"), dict)
-        and segment["data"].get("file")
+        for key in ("file", "image_id")
+        if segment["data"].get(key)
     }
     # The sending layer delivers attachments; a bubble quoting one is a
     # textual stand-in for the media and must not be sent as words.
