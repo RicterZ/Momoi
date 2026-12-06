@@ -130,6 +130,7 @@ class ContextService:
             self._context_compaction_tokens(),
             before_timestamp,
             include_images=True,
+            compact_on_budget=True,
         )
 
     def self_state_section(self) -> tuple[str, str]:
@@ -240,6 +241,7 @@ class ContextService:
             required=True,
             cache_control=False,
         )
+        from ...storage.memory.presentation import format_memory
         prefix["_memory_snapshot"] = {
             "access_generation": memory_state["access_generation"],
             "access_ids": [row["id"] for row in snapshot],
@@ -249,6 +251,9 @@ class ContextService:
             "turn_ids": ids,
             "overrides": "\n".join(memory_state["overrides"].values()),
             "current": self.store._memory_context(list(memories.values())),
+            "observed_memories": {
+                str(key): format_memory(value) for key, value in memories.items()
+            },
             "goals": goals,
         }
         return {

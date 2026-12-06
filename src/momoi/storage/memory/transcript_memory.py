@@ -247,13 +247,15 @@ class TranscriptMemoryStore:
                 state["overrides"] = {k: v for k, v in state.get("overrides", {}).items()
                                       if folded.get(k) != v}
             boundary = turn_ids[0] if turn_ids else ""
+            last_turn_id = turn_ids[-1] if turn_ids else ""
             if track_boundary and state and state.pop("pending_compact", False):
                 compact = True
             if track_boundary and state and state["boundary"] and boundary != state["boundary"]:
                 compact = True
             if state is None:
                 state = {"revision": 0, "snapshot_revision": 0, "snapshot": current, "observed": current,
-                         "history_format": 4, "events": [], "boundary": boundary, "overrides": {}, "snapshot_overrides": {}}
+                         "history_format": 4, "events": [], "boundary": boundary, "last_turn_id": last_turn_id,
+                         "overrides": {}, "snapshot_overrides": {}}
             else:
                 state["history_format"] = 4
                 previous = state["observed"]
@@ -282,7 +284,7 @@ class TranscriptMemoryStore:
                     seq = int(state.get("event_seq", 0)) + 1
                     state["event_seq"] = seq
                     state["events"].append({
-                        "anchor": turn_ids[-1] if turn_ids else "",
+                        "anchor": last_turn_id,
                         "revision": state["revision"],
                         "seq": seq,
                         "content": '<memory_changes at=' + quoteattr(self.context_timestamp(time.time()))
@@ -298,12 +300,50 @@ class TranscriptMemoryStore:
                 state["history_format"] = 4
                 state["snapshot_revision"] = state["revision"]
                 state["snapshot"] = current
-                state.setdefault("folded_overrides", {}).update(state["overrides"])
+                dropped = state.get("dropped_turn_ids")
+                if dropped:
+                    if not turn_ids:
+                        state["dropped_turn_ids"] = []
+                    else:
+                        boundary_row = self._db.execute(
+                            "SELECT updated_at FROM turns WHERE id=?", (boundary,)
+                        ).fetchone()
+                        if boundary_row is None:
+                            state["dropped_turn_ids"] = []
+                        else:
+                            placeholders = ",".join("?" for _ in dropped)
+                            still_in_window = {
+                                str(r["id"])
+                                for r in self._db.execute(
+                                    f"SELECT id FROM turns WHERE id IN ({placeholders}) AND updated_at >= ?",
+                                    (*dropped, boundary_row["updated_at"]),
+                                )
+                            }
+                            state["dropped_turn_ids"] = sorted(still_in_window)
+                retained_turns = set(turn_ids)
+                anchors = dict(state.get("folded_override_anchors", {}))
+                existing_folded = state.get("folded_overrides", {})
+                pruned_folded = {
+                    key: value
+                    for key, value in existing_folded.items()
+                    if anchors.get(key) and anchors[key] in retained_turns
+                }
+                pruned_anchors = {
+                    key: anchors[key]
+                    for key in pruned_folded
+                }
+                for key, value in state["overrides"].items():
+                    pruned_folded[key] = value
+                    if last_turn_id:
+                        pruned_anchors[key] = last_turn_id
+                state["folded_overrides"] = pruned_folded
+                state["folded_override_anchors"] = pruned_anchors
                 state["overrides"] = {}
                 state["snapshot_overrides"] = {}
                 state["events"] = []
             if track_boundary:
                 state["boundary"] = boundary
+                state["last_turn_id"] = last_turn_id
             if (compact and current) or "access_generation" not in state:
                 state["access_generation"] = uuid.uuid4().hex
             self._db.execute(
@@ -330,6 +370,11 @@ class TranscriptMemoryStore:
             if state["snapshot"]:
                 state["access_generation"] = uuid.uuid4().hex
             state.setdefault("folded_overrides", {}).update(state["overrides"])
+            last_turn_id = state.get("last_turn_id", "")
+            if last_turn_id:
+                anchors = state.setdefault("folded_override_anchors", {})
+                for key in state["overrides"]:
+                    anchors[key] = last_turn_id
             state["overrides"] = {}
             state["snapshot_overrides"] = {}
             state["events"] = []

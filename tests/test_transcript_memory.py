@@ -667,3 +667,176 @@ def test_mid_turn_compaction_refreshes_goal_directory_and_memory_catalog_snapsho
     assert "g2" in persisted_goals["snapshot"]
     assert not persisted_goals["events"]
 
+
+def test_compaction_prunes_stale_dropped_turn_ids_and_folded_overrides(store):
+    for idx, turn_id in enumerate(("t1", "t2", "t3", "t4"), start=1):
+        store.begin_turn(turn_id, "owner", [turn_id])
+        with store._db:
+            store._db.execute(
+                "UPDATE turns SET state='completed', updated_at=? WHERE id=?",
+                (float(idx * 10), turn_id),
+            )
+
+    mem_id = add(store, "旧常驻记忆", key="old.pref")
+    store.transcript_memory_context(["t1", "t2"])
+    store.forget_memory_by_id(mem_id, "撤销")
+    store.transcript_memory_context(["t1", "t2"])
+    store.persist_transcript_compaction(["t1"], None)
+
+    raw = json.loads(
+        store._db.execute("SELECT data_json FROM transcript_memory_state WHERE id=1").fetchone()[0]
+    )
+    assert raw["dropped_turn_ids"] == ["t1"]
+
+    # First compaction at ["t2", "t3"]: t1 is older than boundary t2 -> pruned;
+    # newly folded override for mem_id is anchored at t3 -> retained.
+    compacted1 = store.transcript_memory_context(["t2", "t3"], compact=True)
+    assert compacted1["dropped_turn_ids"] == []
+    assert str(mem_id) in compacted1["folded_overrides"]
+
+    # Second compaction at ["t3", "t4"]: anchor t3 is still in window -> retained.
+    compacted2 = store.transcript_memory_context(["t3", "t4"], compact=True)
+    assert str(mem_id) in compacted2["folded_overrides"]
+
+    # Third compaction at ["t4"]: anchor t3 has left the window -> folded_overrides pruned.
+    compacted3 = store.transcript_memory_context(["t4"], compact=True)
+    assert compacted3["folded_overrides"] == {}
+    assert compacted3["folded_override_anchors"] == {}
+
+
+def test_concurrent_compaction_emits_only_delta_without_old_folded_or_unchanged_memories(store):
+    from momoi.storage.memory.presentation import format_memory
+
+    old_deleted = add(store, "很久以前删除的记忆", key="ancient")
+    keep_one = add(store, "保持不变的记忆一", key="keep1")
+    keep_two = add(store, "保持不变的记忆二", key="keep2")
+    to_delete = add(store, "将被并发删除的记忆", key="del")
+
+    store.transcript_memory_context(["a"])
+    store.forget_memory_by_id(old_deleted, "早先删除")
+    # Compact old_deleted into folded_overrides before the running turn starts.
+    base_state = store.transcript_memory_context(["a", "b"], compact=True)
+    assert str(old_deleted) in base_state["folded_overrides"]
+
+    prefix = context_data_message(
+        ("long_term_memories", store._memory_context(list(base_state["observed"].values()))),
+        required=True,
+    )
+    prefix["_memory_snapshot"] = {
+        "revision": base_state["revision"],
+        "turn_ids": ["a", "b"],
+        "current": store._memory_context(list(base_state["observed"].values())),
+        "observed_memories": {
+            str(k): format_memory(v) for k, v in base_state["observed"].items()
+        },
+        "goals": "",
+        "overrides": "",
+    }
+
+    # Another executor deletes `to_delete`, adds `added_concurrent`, and compacts.
+    store.forget_memory_by_id(to_delete, "并发删除")
+    added_concurrent = add(store, "并发新增的记忆", key="added")
+    folded = store.transcript_memory_context(["b", "c"], compact=True)
+    assert not folded["events"]
+
+    messages = [prefix, {"role": "user", "content": "当前"}]
+    window = ContextWindow(SimpleNamespace(max_input_tokens=100000, context_compaction_ratio=1), store, None)
+    window.fit([], messages, [], 1)
+
+    delta_msg = messages[-1]
+    assert delta_msg["_memory_change"] == folded["revision"]
+    content = delta_msg["content"]
+    assert f'id="{to_delete}"' in content and "<delete" in content
+    assert f'id="{added_concurrent}"' in content and "并发新增的记忆" in content
+    # Must NOT dump unchanged always memories or old folded_overrides.
+    assert "保持不变的记忆一" not in content
+    assert "保持不变的记忆二" not in content
+    assert f'id="{old_deleted}"' not in content
+
+
+def test_context_fit_refreshes_episode_summary_once_when_dropping_multiple_turns(store, monkeypatch):
+    calls = []
+
+    def directory(retained, limit, *, before_timestamp):
+        calls.append((list(retained), limit, before_timestamp))
+        return []
+
+    monkeypatch.setattr(store, "compacted_episode_directory", directory)
+    summary = context_data_message(("recent_episodes", "frozen summary"), required=True)
+    summary["_episode_summary_before"] = 500.0
+    messages = [
+        summary,
+        {"role": "user", "content": "old1 " * 400, "_history_turn_ids": ["t1"]},
+        {"role": "user", "content": "old2 " * 400, "_history_turn_ids": ["t2"]},
+        {"role": "user", "content": "old3 " * 400, "_history_turn_ids": ["t3"]},
+        {"role": "user", "content": "old4 " * 400, "_history_turn_ids": ["t4"]},
+        {"role": "user", "content": "recent", "_history_turn_ids": ["t5"]},
+        {"role": "user", "content": "current"},
+    ]
+    config = SimpleNamespace(max_input_tokens=400, context_compaction_ratio=1, summary_results=8)
+    window = ContextWindow(config, store, None)
+    remaining = window.fit([], messages, [], 6)
+    assert remaining == 2
+    # Must query compacted_episode_directory once after trimming, not 4 times inside the loop.
+    assert calls == [(["t5"], 8, 500.0)]
+
+
+def test_single_turn_oversize_degrades_recall_oldest_first_preserving_result_ref(store):
+    def make_recall_payload(ref: str, repeat: int) -> str:
+        return json.dumps(
+            {
+                "ok": True,
+                "result_ref": ref,
+                "memory": [
+                    {"id": 1, "kind": "fact", "key": "k", "content": "详细记忆内容" * repeat}
+                ],
+                "episodes": [
+                    {"id": "ep1", "title": "旧话题", "summary": "摘要" * repeat, "turns": ["原文" * repeat]}
+                ],
+            },
+            ensure_ascii=False,
+        )
+
+    old_recall = make_recall_payload("tr_old_recall", 200)
+    new_recall = make_recall_payload("tr_new_recall", 200)
+    messages = [
+        {"role": "user", "content": "当前问题"},
+        {"role": "assistant", "content": [{"type": "tool_use", "id": "rc1", "name": "recall", "input": {"query": "old"}}]},
+        {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "rc1", "content": old_recall}]},
+        {"role": "assistant", "content": [{"type": "tool_use", "id": "rc2", "name": "recall", "input": {"query": "new"}}]},
+        {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "rc2", "content": new_recall}]},
+    ]
+    from momoi.runtime.agent.context_window import _estimate_context_tokens
+
+    full_tokens = _estimate_context_tokens([], messages, [])
+    # Case 1: Between compaction_limit and hard_limit -> recall must NOT be touched.
+    window = ContextWindow(
+        SimpleNamespace(max_input_tokens=full_tokens + 50, context_compaction_ratio=0.5),
+        store,
+        None,
+    )
+    window.fit([], messages, [], 0)
+    assert messages[2]["content"][0]["content"] == old_recall
+    assert messages[4]["content"][0]["content"] == new_recall
+
+    # Case 2: Over hard_limit enough that degrading only the oldest recall brings it under hard_limit.
+    target_limit = int(full_tokens * 0.7)
+    window.config.max_input_tokens = target_limit
+    window.config.context_compaction_ratio = 0.9
+    window.fit([], messages, [], 0)
+    degraded_old = json.loads(messages[2]["content"][0]["content"])
+    assert degraded_old["history_truncated"] is True
+    assert degraded_old["result_ref"] == "tr_old_recall"
+    assert messages[4]["content"][0]["content"] == new_recall
+    assert _estimate_context_tokens([], messages, []) <= target_limit
+
+    # Case 3: Tighter hard_limit forces degrading the newer recall too, still preserving result_ref.
+    tight_limit = int(full_tokens * 0.35)
+    window.config.max_input_tokens = tight_limit
+    window.fit([], messages, [], 0)
+    degraded_new = json.loads(messages[4]["content"][0]["content"])
+    assert degraded_new["history_truncated"] is True
+    assert degraded_new["result_ref"] == "tr_new_recall"
+    assert _estimate_context_tokens([], messages, []) <= tight_limit
+
+

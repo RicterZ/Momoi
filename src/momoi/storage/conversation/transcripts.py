@@ -263,17 +263,21 @@ class TranscriptStore:
             )
             current = min(
                 maximum_turns,
-                max(minimum_turns, int(state["current_turns"])),
+                max(1, int(state["current_turns"])),
             )
             span = maximum_turns - minimum_turns
-            compacted = force_compact or (
-                span > 0 and current - minimum_turns + new_turns >= span
-            )
-            current = (
-                minimum_turns
-                if force_compact or span == 0
-                else minimum_turns + (current - minimum_turns + new_turns) % span
-            )
+            if force_compact:
+                compacted = True
+                current = min(current, minimum_turns)
+            elif span == 0:
+                compacted = False
+                current = min(minimum_turns, current + new_turns)
+            elif current + new_turns >= maximum_turns:
+                compacted = True
+                current = minimum_turns + (current + new_turns - maximum_turns) % span
+            else:
+                compacted = False
+                current = current + new_turns
             self._db.execute(
                 """UPDATE transcript_window_state
                    SET current_turns=?, observed_turn_id=?, observed_updated_at=?,
@@ -380,7 +384,10 @@ class TranscriptStore:
         turn_limit: int,
         token_budget: int,
         before_timestamp: float | None = None,
-        *, include_images: bool = False,
+        *,
+        include_images: bool = False,
+        compact_on_budget: bool = False,
+        compact_budget_ratio: float = 0.6,
     ) -> list[dict[str, object]]:
         if turn_limit <= 0 or token_budget <= 0:
             return []
@@ -409,8 +416,9 @@ class TranscriptStore:
         for item in rows:
             by_turn.setdefault(str(item["turn_id"]), []).append(item)
         exchange_tokens = self._turn_exchange_tokens(turn_ids)
-        selected: list[list[dict[str, object]]] = []
+        selected: list[tuple[list[dict[str, object]], int]] = []
         used = 0
+        budget_truncated = False
         for turn_id in turn_ids:
             group = by_turn.get(turn_id, [])
             if not group:
@@ -420,10 +428,48 @@ class TranscriptStore:
                 + exchange_tokens.get(turn_id, 0)
             )
             if selected and used + size > token_budget:
+                budget_truncated = True
                 break
-            selected.append(group)
+            selected.append((group, size))
             used += size
-        return [item for group in reversed(selected) for item in group]
+        if budget_truncated and compact_on_budget:
+            target_budget = max(1, int(token_budget * compact_budget_ratio))
+            compacted_selected: list[tuple[list[dict[str, object]], int]] = []
+            compacted_used = 0
+            for group, size in selected:
+                if compacted_selected and compacted_used + size > target_budget:
+                    break
+                compacted_selected.append((group, size))
+                compacted_used += size
+            retained_turns = len(compacted_selected)
+            previous_turns = len(selected)
+            selected = compacted_selected
+            with self._db:
+                self._db.execute(
+                    "UPDATE transcript_window_state SET current_turns=? WHERE id=1",
+                    (retained_turns,),
+                )
+                memory_state = self._db.execute(
+                    "SELECT data_json FROM transcript_memory_state WHERE id=1"
+                ).fetchone()
+                if memory_state:
+                    data = json.loads(memory_state[0])
+                    data["pending_compact"] = True
+                    self._db.execute(
+                        "UPDATE transcript_memory_state SET data_json=? WHERE id=1",
+                        (json.dumps(data, ensure_ascii=False),),
+                    )
+            log_event(
+                logger,
+                logging.INFO,
+                "transcript_window_compacted",
+                reason="token_budget",
+                retained_turns=retained_turns,
+                previous_turns=previous_turns,
+                token_budget=token_budget,
+                target_budget=target_budget,
+            )
+        return [item for group, _ in reversed(selected) for item in group]
 
     def conversation_messages_for_turns(self, turn_ids, *, window=None):
         """Use the shared timeline projection without dropping required evidence."""

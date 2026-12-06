@@ -33,6 +33,36 @@ def compact_recall(payload):
     return result
 
 
+def compact_recall_block(block, *, result_store=None, require_shrink=False) -> bool:
+    """Compact a single recall tool_result block in place; return True if modified."""
+    raw = block.get('content')
+    if not isinstance(raw, str):
+        return False
+    try:
+        payload = json.loads(raw)
+    except (TypeError, ValueError):
+        return False
+    if not isinstance(payload, dict) or payload.get('history_truncated'):
+        return False
+    if payload.get('ok') is not False and 'chunk_start' in payload:
+        original = (result_store.historical_payload(str(payload.get('result_ref') or ''))
+                    if result_store is not None else None)
+        if isinstance(original, dict):
+            payload = original
+        else:
+            payload = {key: payload[key] for key in ('ok', 'result_ref') if key in payload} | {
+                'preview': excerpt(str(payload.get('content') or '')),
+            }
+    compact = compact_recall(payload)
+    if 'preview' in payload:
+        compact['preview'] = payload['preview']
+    rendered = json.dumps(compact, ensure_ascii=False)
+    if require_shrink and len(rendered) >= len(raw):
+        return False
+    block['content'] = rendered
+    return True
+
+
 def compact_recall_messages(messages, turn_ids, *, result_store=None):
     """Clip historical turns in place; current-turn calls are outside this replay."""
     selected = set(turn_ids)
@@ -44,24 +74,7 @@ def compact_recall_messages(messages, turn_ids, *, result_store=None):
             continue
         for block in (message.get('content') if isinstance(message.get('content'), list) else []):
             if isinstance(block, dict) and block.get('type') == 'tool_result' and block.get('tool_use_id') in ids:
-                try:
-                    payload = json.loads(block['content'])
-                except (TypeError, ValueError):
-                    continue
-                if isinstance(payload, dict) and not payload.get('history_truncated'):
-                    if payload.get('ok') is not False and 'chunk_start' in payload:
-                        original = (result_store.historical_payload(str(payload.get('result_ref') or ''))
-                                    if result_store is not None else None)
-                        if isinstance(original, dict):
-                            payload = original
-                        else:
-                            payload = {key: payload[key] for key in ('ok', 'result_ref') if key in payload} | {
-                                'preview': excerpt(str(payload.get('content') or '')),
-                            }
-                    compact = compact_recall(payload)
-                    if 'preview' in payload:
-                        compact['preview'] = payload['preview']
-                    block['content'] = json.dumps(compact, ensure_ascii=False)
+                compact_recall_block(block, result_store=result_store)
 
 
 def remove_folded_memory_evidence(messages, overrides):

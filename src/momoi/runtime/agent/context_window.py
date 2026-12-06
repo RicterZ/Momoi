@@ -1,6 +1,8 @@
 import logging
+import re
 import time
 from typing import Any
+from xml.sax.saxutils import quoteattr
 
 from ...observability.events import TRACE, log_event
 from ...memory.text import (
@@ -18,6 +20,12 @@ from ..turn_support import (
 
 logger = logging.getLogger("momoi.runtime.turns")
 MAX_TOOL_RESULT_TRUNCATION_ATTEMPTS = 16
+_OVERRIDE_REVISION_RE = re.compile(r'\brevision="(\d+)"')
+
+
+def _override_revision(xml: str) -> int | None:
+    match = _OVERRIDE_REVISION_RE.search(xml)
+    return int(match.group(1)) if match else None
 
 
 def _without_embedded_image_data(value: Any) -> Any:
@@ -109,22 +117,73 @@ class ContextWindow:
             snapshot = prefix["_memory_snapshot"]
             state = self.store.transcript_memory_context(snapshot["turn_ids"], track_boundary=False)
             # Another executor may have compacted while this request was alive.
-            # Replay the effective overrides rather than silently skipping a revision.
+            # Replay only the minimal effective delta rather than dumping
+            # historical folded_overrides or unchanged always memories.
             if state["snapshot_revision"] > snapshot["revision"]:
                 from ...storage.memory.presentation import format_memory
-                effective = "\n".join(
-                    f'<replace id="{row["id"]}" revision="{state["revision"]}">'
-                    + format_memory(row) + "</replace>"
-                    for row in state["observed"].values()
-                )
-                messages.append({
-                    "role": "user",
-                    "content": "<memory_changes>\n"
-                    + "\n".join({**state.get("folded_overrides", {}), **state["overrides"]}.values()) + "\n"
-                    + effective + "\n</memory_changes>",
-                    "_memory_change": state["revision"], "_context_prefix": True,
-                })
+
+                current_observed = {
+                    str(key): format_memory(row)
+                    for key, row in state["observed"].items()
+                }
+                prev_observed = snapshot.get("observed_memories")
+                delta_lines: list[str] = []
+                if isinstance(prev_observed, dict):
+                    for identifier in sorted(
+                        prev_observed.keys() | current_observed.keys(),
+                        key=lambda item: (0, int(item)) if item.isdigit() else (1, item),
+                    ):
+                        old_xml = prev_observed.get(identifier)
+                        new_xml = current_observed.get(identifier)
+                        if old_xml == new_xml:
+                            continue
+                        if new_xml is None:
+                            delta_lines.append(
+                                f'<delete id={quoteattr(identifier)} revision="{state["revision"]}">'
+                                "此记忆已撤销。旧快照及历史检索中的同 ID 内容不再作为当前事实或偏好依据。</delete>"
+                            )
+                        elif old_xml is None:
+                            delta_lines.append(
+                                f'<add id={quoteattr(identifier)} revision="{state["revision"]}">'
+                                f"{new_xml}</add>"
+                            )
+                        else:
+                            delta_lines.append(
+                                f'<replace id={quoteattr(identifier)} revision="{state["revision"]}">'
+                                f"{new_xml}</replace>"
+                            )
+                else:
+                    merged_overrides = {
+                        **state.get("folded_overrides", {}),
+                        **state["overrides"],
+                    }
+                    emitted_ids: set[str] = set()
+                    for identifier, xml in merged_overrides.items():
+                        rev = _override_revision(xml)
+                        if rev is None or rev > snapshot["revision"]:
+                            delta_lines.append(xml)
+                            emitted_ids.add(str(identifier))
+                    current_text = str(snapshot.get("current") or "")
+                    for identifier, mem_xml in current_observed.items():
+                        if identifier in emitted_ids:
+                            continue
+                        if mem_xml and mem_xml in current_text:
+                            continue
+                        delta_lines.append(
+                            f'<replace id={quoteattr(identifier)} revision="{state["revision"]}">'
+                            f"{mem_xml}</replace>"
+                        )
+                if delta_lines:
+                    messages.append({
+                        "role": "user",
+                        "content": "<memory_changes>\n"
+                        + "\n".join(delta_lines)
+                        + "\n</memory_changes>",
+                        "_memory_change": state["revision"],
+                        "_context_prefix": True,
+                    })
                 snapshot["revision"] = state["revision"]
+                snapshot["observed_memories"] = current_observed
             for event in state["events"]:
                 if event["revision"] > snapshot["revision"]:
                     messages.append({
@@ -136,6 +195,12 @@ class ContextWindow:
                 row for row in state["observed"].values() if row["activation"] == "always"
             ])
             snapshot["overrides"] = "\n".join(state["overrides"].values())
+            if "observed_memories" in snapshot:
+                from ...storage.memory.presentation import format_memory
+                snapshot["observed_memories"] = {
+                    str(key): format_memory(row)
+                    for key, row in state["observed"].items()
+                }
             if (
                 "goal_revision" in snapshot
                 and hasattr(self.store, "list_goals")
@@ -183,42 +248,50 @@ class ContextWindow:
         truncated = 0
         compression_breakers = 0
         while estimated > compaction_limit and history_messages:
-            start = next((i for i in range(history_messages)
-                          if not messages[i].get("_context_prefix")), None)
-            if start is None:
-                break
-            turn_ids = set(messages[start].get("_history_turn_ids", ()))
-            if turn_ids:
-                # Close over interleaved Turns and groups containing several Turns.
-                # Removing a contiguous span preserves chronological/protocol order.
-                end = start
-                while True:
-                    matches = [i for i in range(start, history_messages)
-                               if turn_ids.intersection(messages[i].get("_history_turn_ids", ()))]
-                    next_end = max(matches, default=end)
-                    expanded = turn_ids.union(*(set(messages[i].get("_history_turn_ids", ()))
-                                               for i in range(start, next_end + 1)))
-                    if next_end == end and expanded == turn_ids:
-                        break
-                    end, turn_ids = next_end, expanded
-                count = end - start + 1
-                del messages[start:end + 1]
-                history_messages -= count
-                dropped += count
-            else:
-                messages.pop(start)
-                history_messages -= 1
-                dropped += 1
-                while start < history_messages and (
-                    messages[start].get("role") == "assistant"
-                    or (isinstance(messages[start].get("content"), list)
-                        and any(isinstance(block, dict) and block.get("type") == "tool_result"
-                                for block in messages[start]["content"]))
-                    or "message delivery confirmation" in str(messages[start].get("content"))
-                ):
+            dropped_this_pass = 0
+            while estimated > compaction_limit and history_messages:
+                start = next((i for i in range(history_messages)
+                              if not messages[i].get("_context_prefix")), None)
+                if start is None:
+                    break
+                turn_ids = set(messages[start].get("_history_turn_ids", ()))
+                if turn_ids:
+                    # Close over interleaved Turns and groups containing several Turns.
+                    # Removing a contiguous span preserves chronological/protocol order.
+                    end = start
+                    while True:
+                        matches = [i for i in range(start, history_messages)
+                                   if turn_ids.intersection(messages[i].get("_history_turn_ids", ()))]
+                        next_end = max(matches, default=end)
+                        expanded = turn_ids.union(*(set(messages[i].get("_history_turn_ids", ()))
+                                                   for i in range(start, next_end + 1)))
+                        if next_end == end and expanded == turn_ids:
+                            break
+                        end, turn_ids = next_end, expanded
+                    count = end - start + 1
+                    del messages[start:end + 1]
+                    history_messages -= count
+                    dropped += count
+                    dropped_this_pass += count
+                else:
                     messages.pop(start)
                     history_messages -= 1
                     dropped += 1
+                    dropped_this_pass += 1
+                    while start < history_messages and (
+                        messages[start].get("role") == "assistant"
+                        or (isinstance(messages[start].get("content"), list)
+                            and any(isinstance(block, dict) and block.get("type") == "tool_result"
+                                    for block in messages[start]["content"]))
+                        or "message delivery confirmation" in str(messages[start].get("content"))
+                    ):
+                        messages.pop(start)
+                        history_messages -= 1
+                        dropped += 1
+                        dropped_this_pass += 1
+                estimated = size()
+            if not dropped_this_pass:
+                break
             refresh_episode_summary()
             estimated = size()
         if dropped:
@@ -283,6 +356,73 @@ class ContextWindow:
                 if history_messages > 0 and not messages[history_messages - 1].get("_context_prefix"):
                     mark_message_cache_breakpoint(messages[history_messages - 1])
                 estimated = size()
+        def _truncate_tool_result_block(block: dict[str, Any], limit: int) -> None:
+            nonlocal estimated, truncated, compression_breakers
+            result = block.get("content")
+            attempts = 0
+            while (
+                isinstance(result, str)
+                and len(result) > 1000
+                and estimated > limit
+            ):
+                if attempts >= MAX_TOOL_RESULT_TRUNCATION_ATTEMPTS:
+                    compression_breakers += 1
+                    log_event(
+                        logger,
+                        logging.WARNING,
+                        "tool_result_truncation_stalled",
+                        reason="attempt_limit",
+                        attempts=attempts,
+                        result_chars=len(result),
+                        estimated_input=estimated,
+                        input_limit=limit,
+                    )
+                    break
+                attempts += 1
+                target = max(1000, len(result) // 2)
+                refit_candidate = (
+                    self.tool_results.refit(result, max_chars=target)
+                    if self.tool_results is not None
+                    else None
+                )
+                candidate = refit_candidate or truncate_tool_result_json(result, target)
+                if len(candidate) >= len(result):
+                    compression_breakers += 1
+                    log_event(
+                        logger,
+                        logging.WARNING,
+                        "tool_result_truncation_stalled",
+                        reason="non_shrinking_result",
+                        attempts=attempts,
+                        before_chars=len(result),
+                        after_chars=len(candidate),
+                        estimated_input=estimated,
+                        input_limit=limit,
+                    )
+                    break
+                before_estimated = estimated
+                block["content"] = candidate
+                candidate_estimated = size()
+                if candidate_estimated >= before_estimated:
+                    block["content"] = result
+                    compression_breakers += 1
+                    log_event(
+                        logger,
+                        logging.WARNING,
+                        "tool_result_truncation_stalled",
+                        reason="non_shrinking_input",
+                        attempts=attempts,
+                        before_chars=len(result),
+                        after_chars=len(candidate),
+                        before_estimated=before_estimated,
+                        after_estimated=candidate_estimated,
+                        input_limit=limit,
+                    )
+                    break
+                result = candidate
+                estimated = candidate_estimated
+                truncated += 1
+
         if estimated > compaction_limit:
             evidence_ids = {
                 block.get("id") for message in messages
@@ -301,67 +441,48 @@ class ContextWindow:
                         or block.get("tool_use_id") in evidence_ids
                     ):
                         continue
-                    result = block.get("content")
-                    attempts = 0
-                    while (
-                        isinstance(result, str)
-                        and len(result) > 1000
-                        and estimated > compaction_limit
-                    ):
-                        if attempts >= MAX_TOOL_RESULT_TRUNCATION_ATTEMPTS:
-                            compression_breakers += 1
-                            log_event(
-                                logger,
-                                logging.WARNING,
-                                "tool_result_truncation_stalled",
-                                reason="attempt_limit",
-                                attempts=attempts,
-                                result_chars=len(result),
-                                estimated_input=estimated,
-                                input_limit=compaction_limit,
-                            )
-                            break
-                        attempts += 1
-                        target = max(1000, len(result) // 2)
-                        candidate = self.tool_results.refit(
-                            result, max_chars=target
-                        ) or truncate_tool_result_json(result, target)
-                        if len(candidate) >= len(result):
-                            compression_breakers += 1
-                            log_event(
-                                logger,
-                                logging.WARNING,
-                                "tool_result_truncation_stalled",
-                                reason="non_shrinking_result",
-                                attempts=attempts,
-                                before_chars=len(result),
-                                after_chars=len(candidate),
-                                estimated_input=estimated,
-                                input_limit=compaction_limit,
-                            )
-                            break
-                        before_estimated = estimated
-                        block["content"] = candidate
-                        candidate_estimated = size()
-                        if candidate_estimated >= before_estimated:
-                            block["content"] = result
-                            compression_breakers += 1
-                            log_event(
-                                logger,
-                                logging.WARNING,
-                                "tool_result_truncation_stalled",
-                                reason="non_shrinking_input",
-                                attempts=attempts,
-                                before_chars=len(result),
-                                after_chars=len(candidate),
-                                before_estimated=before_estimated,
-                                after_estimated=candidate_estimated,
-                                input_limit=compaction_limit,
-                            )
-                            break
-                        result = candidate
+                    _truncate_tool_result_block(block, compaction_limit)
+
+        recall_compacted = 0
+        if estimated > hard_limit:
+            from ..transcript.recall import compact_recall_block
+
+            recall_ids = {
+                block.get("id")
+                for message in messages
+                for block in (message.get("content") if isinstance(message.get("content"), list) else [])
+                if isinstance(block, dict)
+                and block.get("type") == "tool_use"
+                and block.get("name") == "recall"
+            }
+            recall_blocks = [
+                block
+                for message in messages
+                for block in (message.get("content") if isinstance(message.get("content"), list) else [])
+                if isinstance(block, dict)
+                and block.get("type") == "tool_result"
+                and block.get("tool_use_id") in recall_ids
+            ]
+            # Emergency single-turn fallback: degrade recall results oldest-first
+            # using compact_recall_messages semantics (preserving result_ref).
+            for block in recall_blocks:
+                if estimated <= hard_limit:
+                    break
+                before_content = block.get("content")
+                before_estimated = estimated
+                if compact_recall_block(block, result_store=self.tool_results, require_shrink=True):
+                    candidate_estimated = size()
+                    if candidate_estimated < before_estimated:
                         estimated = candidate_estimated
-                        truncated += 1
+                        recall_compacted += 1
+                    else:
+                        block["content"] = before_content
+            if estimated > hard_limit:
+                for block in recall_blocks:
+                    if estimated <= hard_limit:
+                        break
+                    _truncate_tool_result_block(block, hard_limit)
+
         log_event(
             logger,
             TRACE,
@@ -371,6 +492,7 @@ class ContextWindow:
             input_limit=hard_limit,
             history_dropped=dropped,
             tool_results_truncated=truncated,
+            recall_compacted=recall_compacted,
             compression_breakers=compression_breakers,
         )
         if estimated > hard_limit:

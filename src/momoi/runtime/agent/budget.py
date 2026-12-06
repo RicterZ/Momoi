@@ -32,6 +32,7 @@ class ToolResultFitter:
                 "error",
                 "message",
                 "provenance",
+                "result_ref",
                 "path",
                 "total_lines",
                 "sha256",

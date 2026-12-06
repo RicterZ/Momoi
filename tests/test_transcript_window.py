@@ -498,3 +498,81 @@ class TranscriptWindowTest(unittest.TestCase):
                 self.assertEqual([row["turn_id"] for row in budgeted], ["turn-c"])
             finally:
                 store.close()
+
+    def test_token_budget_batch_compaction_prevents_per_turn_sliding_cliff(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store = Store(Path(directory) / "store.sqlite3")
+            try:
+                # Each turn is ~200 tokens (800 ASCII chars -> 200 est tokens).
+                payload = "x" * 800
+                token_budget = 1000
+
+                def add_turn(index: int) -> str:
+                    turn_id = f"turn-{index:02d}"
+                    event = IncomingMessage(turn_id, turn_id, payload, float(index), float(index))
+                    store.add_event(event)
+                    store.begin_turn(turn_id, "owner", [turn_id])
+                    store.commit_turn([event], payload, AgentReply([]), turn_id=turn_id)
+                    with store._db:
+                        store._db.execute(
+                            "UPDATE turns SET updated_at=? WHERE id=?",
+                            (float(index), turn_id),
+                        )
+                    return turn_id
+
+                for idx in range(1, 6):
+                    add_turn(idx)
+                limit = store.transcript_window_turn_limit(8, 16)
+                self.assertEqual(limit, 8)
+                rows = store.recent_conversation_messages(limit, token_budget, compact_on_budget=True)
+                ids = [row["turn_id"] for row in rows]
+                self.assertEqual(ids, ["turn-01", "turn-02", "turn-03", "turn-04", "turn-05"])
+                store.transcript_memory_context(ids)
+                self.assertEqual(store.transcript_episode_snapshot("ep-initial"), "ep-initial")
+
+                # Turn 6 pushes total to ~1200 > 1000: batch rollback to 60% (~600 tokens = 3 turns).
+                add_turn(6)
+                limit = store.transcript_window_turn_limit(8, 16)
+                rows = store.recent_conversation_messages(limit, token_budget, compact_on_budget=True)
+                ids = [row["turn_id"] for row in rows]
+                self.assertEqual(ids, ["turn-04", "turn-05", "turn-06"])
+                state = store.transcript_memory_context(ids)
+                self.assertEqual(state["boundary"], "turn-04")
+                self.assertEqual(store.transcript_episode_snapshot("ep-after-budget-compact"), "ep-after-budget-compact")
+
+                # Turn 7: window limit grows from 3 -> 4 (not clamped back up to 8!),
+                # boundary stays at turn-04 and episode snapshot remains frozen (cache hit).
+                add_turn(7)
+                limit = store.transcript_window_turn_limit(8, 16)
+                self.assertEqual(limit, 4)
+                rows = store.recent_conversation_messages(limit, token_budget, compact_on_budget=True)
+                ids = [row["turn_id"] for row in rows]
+                self.assertEqual(ids, ["turn-04", "turn-05", "turn-06", "turn-07"])
+                state = store.transcript_memory_context(ids)
+                self.assertEqual(state["boundary"], "turn-04")
+                self.assertEqual(store.transcript_episode_snapshot("ep-should-not-rebuild"), "ep-after-budget-compact")
+
+                # Turn 8: window limit grows from 4 -> 5, still within 1000 tokens -> cache hit.
+                add_turn(8)
+                limit = store.transcript_window_turn_limit(8, 16)
+                self.assertEqual(limit, 5)
+                rows = store.recent_conversation_messages(limit, token_budget, compact_on_budget=True)
+                ids = [row["turn_id"] for row in rows]
+                self.assertEqual(ids, ["turn-04", "turn-05", "turn-06", "turn-07", "turn-08"])
+                state = store.transcript_memory_context(ids)
+                self.assertEqual(state["boundary"], "turn-04")
+                self.assertEqual(store.transcript_episode_snapshot("ep-still-frozen"), "ep-after-budget-compact")
+
+                # Manual force_compact while below minimum_turns does not expand the window.
+                self.assertEqual(store.transcript_window_turn_limit(8, 16, force_compact=True), 5)
+
+                # Turn 9 exceeds 1000 tokens again -> another single batch rollback to 3 turns.
+                add_turn(9)
+                limit = store.transcript_window_turn_limit(8, 16)
+                rows = store.recent_conversation_messages(limit, token_budget, compact_on_budget=True)
+                ids = [row["turn_id"] for row in rows]
+                self.assertEqual(ids, ["turn-07", "turn-08", "turn-09"])
+                state = store.transcript_memory_context(ids)
+                self.assertEqual(state["boundary"], "turn-07")
+            finally:
+                store.close()
