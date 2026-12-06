@@ -1,4 +1,4 @@
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any
 from xml.sax.saxutils import escape, quoteattr
 import json
@@ -154,6 +154,41 @@ def estimate_structured_tokens(value: Any) -> int:
 
 def truncate_tokens(text: str, token_budget: int) -> str:
     return MEMORY_TEXT_FITTER.truncate(text, token_budget)
+
+
+def allocate_token_budgets(
+    token_counts: Sequence[int], total_budget: int
+) -> list[int]:
+    """Distribute total_budget via water-filling so shorter items stay intact."""
+    count = len(token_counts)
+    if count == 0 or total_budget <= 0:
+        return [0] * count
+    alloc = [0] * count
+    remaining = list(range(count))
+    budget_left = int(total_budget)
+    while remaining and budget_left > 0:
+        share = budget_left // len(remaining)
+        if share == 0:
+            for index in remaining:
+                if budget_left <= 0:
+                    break
+                if token_counts[index] > 0:
+                    alloc[index] = 1
+                    budget_left -= 1
+            break
+        fitting = [index for index in remaining if token_counts[index] <= share]
+        if fitting:
+            fitting_set = set(fitting)
+            for index in fitting:
+                alloc[index] = max(0, int(token_counts[index]))
+                budget_left -= alloc[index]
+            remaining = [index for index in remaining if index not in fitting_set]
+        else:
+            extra = budget_left - share * len(remaining)
+            for position, index in enumerate(remaining):
+                alloc[index] = share + (1 if position < extra else 0)
+            break
+    return alloc
 
 def token_chunk(text: str, offset: int, token_budget: int) -> tuple[str, int | None]:
     if token_budget <= 0:

@@ -130,13 +130,16 @@ def render_episode_annealing_request(
 
     message_blocks: list[str] = []
     for number, message in enumerate(messages, 1):
-        message_lines = [
+        header = (
             f"Message {number} [message_id={_text(message.get('id'))} | "
             f"turn_id={_text(message.get('turn_id'))} | "
             f"ordinal={_text(message.get('ordinal'))} | "
             f"source={_speaker(message)} | "
-            f"timestamp={_text(message.get('timestamp')) or 'unknown'}]"
-        ]
+            f"timestamp={_text(message.get('timestamp')) or 'unknown'}"
+        )
+        if message.get("truncated"):
+            header += " | truncated=true"
+        message_lines = [header + "]"]
         message_lines.extend(_exact_content_block("CONTENT", message.get("content")))
         message_blocks.append("\n".join(message_lines))
 

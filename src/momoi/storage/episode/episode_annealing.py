@@ -9,11 +9,27 @@ from ...observability.events import log_event
 from ..core.integrity import decode_stored_json
 from .episode_cues import normalize_cues
 from ...memory.metadata import blacklisted_triggers, validate_episode_triggers
-from ...memory.text import estimate_tokens
+from ...memory.text import allocate_token_budgets, estimate_tokens, truncate_tokens
 from .episode_sql import runtime_archive_kind_sql
 
 EPISODE_ANNEAL_MAX_FAILURES = 3
 logger = logging.getLogger(__name__)
+
+
+def _truncate_annealing_content(content: str, token_budget: int) -> str:
+    truncated = truncate_tokens(content, token_budget)
+    if truncated == "…[truncated]" and content:
+        # When token_budget equals the marker width, truncate_tokens leaves zero
+        # verbatim source characters; keep a plain prefix so claims remain quotable.
+        low, high = 0, len(content)
+        while low < high:
+            middle = (low + high + 1) // 2
+            if estimate_tokens(content[:middle]) <= token_budget:
+                low = middle
+            else:
+                high = middle - 1
+        return content[: max(1, low)]
+    return truncated
 
 
 class EpisodeAnnealingStore:
@@ -133,6 +149,26 @@ class EpisodeAnnealingStore:
                         estimate_tokens(str(row["content"])) for row in group
                     )
                     if group_tokens > raw_token_budget and not compact:
+                        token_counts = [
+                            estimate_tokens(str(row["content"])) for row in group
+                        ]
+                        budgets = allocate_token_budgets(token_counts, raw_token_budget)
+                        for row, limit in zip(group, budgets, strict=True):
+                            if limit <= 0:
+                                continue
+                            item = dict(row)
+                            item["timestamp"] = self.context_timestamp(item["created_at"])
+                            content = str(row["content"])
+                            if estimate_tokens(content) > limit:
+                                item["content"] = _truncate_annealing_content(
+                                    content, limit
+                                )
+                                item["truncated"] = True
+                            compact.append(item)
+                        compact_tokens = sum(
+                            estimate_tokens(str(item["content"])) for item in compact
+                        )
+                        through = ordinal
                         break
                     if compact and compact_tokens + group_tokens > raw_token_budget:
                         break

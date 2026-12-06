@@ -6,6 +6,7 @@ from typing import Any
 from ....observability.events import log_event
 from ....models import ToolCall
 from ...agent import AgentWorkflow
+from ...agent.context_window import _estimate_context_tokens, context_compaction_tokens
 from ...transcript.maintenance import maintenance_dialogue
 from ...turn_support import EPISODE_CONSOLIDATION_SYSTEM_PROMPT
 from .contracts import EPISODE_CLASSIFY_TURNS_SPEC
@@ -15,6 +16,24 @@ logger = logging.getLogger(__name__)
 
 
 class EpisodeConsolidationWorkflow:
+    def _episode_consolidation_dialogue_budget(
+        self, candidate: dict[str, object]
+    ) -> int:
+        hard_limit = self.config.max_input_tokens
+        target_limit = min(hard_limit, context_compaction_tokens(self.config))
+        if self.config.turn_max_total_tokens:
+            target_limit = min(
+                target_limit, max(1, self.config.turn_max_total_tokens // 2)
+            )
+        fixed_tokens = _estimate_context_tokens(
+            EPISODE_CONSOLIDATION_SYSTEM_PROMPT,
+            [{"role": "user", "content": render_episode_consolidation_request(candidate)}],
+            [EPISODE_CLASSIFY_TURNS_SPEC],
+        )
+        available = max(1, target_limit - fixed_tokens)
+        headroom = min(1000, available // 8)
+        return max(1, available - headroom)
+
     async def _consolidate_episode_turns(self, candidate: dict[str, object]) -> bool:
         turns = candidate["turns"]
         if not isinstance(turns, list) or not turns:
@@ -48,10 +67,13 @@ class EpisodeConsolidationWorkflow:
         if state in {"completed", "cancelled"}:
             return False
         source_turn_ids = [*turn_ids, *[str(item["turn_id"]) for item in context_items]]
+        dialogue_budget = self._episode_consolidation_dialogue_budget(candidate)
         request, labels = maintenance_dialogue(
             self.store,
             self.store.conversation_messages_for_turns(source_turn_ids),
             source_turn_ids,
+            token_budget=dialogue_budget,
+            priority_turn_ids=turn_ids,
         )
         source_ids = {labels[value]: value for value in source_turn_ids}
         reprocessable = {

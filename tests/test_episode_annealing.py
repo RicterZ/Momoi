@@ -1529,3 +1529,274 @@ def test_summary_citation_follows_quote_to_its_unique_message():
             assert unchanged[0]["quote"] == "原文没有"
         finally:
             daemon.store.close()
+
+
+def test_annealing_truncates_single_oversized_turn_and_advances_watermark():
+    with tempfile.TemporaryDirectory() as directory:
+        daemon = MomoiDaemon(config(directory))
+        try:
+            daemon.store.create_episode("超大回合话题", episode_id="episode-big")
+            # Turn 1: short user prompt + oversized assistant reply exceeding budget.
+            huge_reply = "关键结论前缀。" + ("超长日志正文内容" * 300)
+            event = IncomingMessage("ev-big-1", "ev-big-1", "请总结这份日志", 1, 1)
+            daemon.store.add_event(event)
+            daemon.store.begin_turn("turn-big-1", "owner", ["ev-big-1"])
+            daemon.store.commit_turn(
+                [event],
+                event.text,
+                AgentReply([huge_reply]),
+                turn_id="turn-big-1",
+            )
+            outbox_id = daemon.store._db.execute(
+                "SELECT id FROM outbox WHERE turn_id='turn-big-1'"
+            ).fetchone()["id"]
+            daemon.store.mark_sent(int(outbox_id))
+            daemon.store.link_turn_to_episode("episode-big", "turn-big-1")
+            for ordinal in range(2, 7):
+                add_named_turn(daemon, "episode-big", ordinal, "after")
+
+            raw_budget = 120
+            candidate = daemon.store.claim_episode_annealing_candidate(2, raw_budget)
+            assert candidate is not None
+            assert candidate["through_ordinal"] == 1
+            messages = candidate["messages"]
+            assert len(messages) == 2
+            assert (
+                sum(estimate_tokens(str(msg["content"])) for msg in messages)
+                <= raw_budget
+            )
+            # Short user message stays intact; oversized assistant message is truncated.
+            user_msg = next(msg for msg in messages if msg["role"] == "user")
+            assistant_msg = next(msg for msg in messages if msg["role"] == "assistant")
+            assert user_msg["content"] == "请总结这份日志"
+            assert not user_msg.get("truncated")
+            assert assistant_msg.get("truncated") is True
+            assert str(assistant_msg["content"]).startswith("关键结论前缀。")
+            assert str(assistant_msg["content"]).endswith("…[truncated]")
+
+            rendered = render_episode_annealing_request(
+                candidate["episode"], messages, candidate["evidence"]
+            )
+            assert "truncated=true" in rendered
+
+            # Quoting from the preserved verbatim prefix validates against raw DB content
+            # and advances summarized_through_ordinal so subsequent turns can anneal.
+            daemon.store.finish_episode_annealing(
+                "episode-big",
+                int(candidate["through_ordinal"]),
+                [
+                    {
+                        "message_id": assistant_msg["id"],
+                        "turn_id": assistant_msg["turn_id"],
+                        "ordinal": assistant_msg["ordinal"],
+                        "quote": "关键结论前缀。",
+                    }
+                ],
+                narrative_summary="总结了首轮超大日志。",
+                outcomes=["首轮已完成退火"],
+                triggers=["超大回合日志"],
+            )
+            assert daemon.store.episode("episode-big")["summarized_through_ordinal"] == 1
+
+            next_candidate = daemon.store.claim_episode_annealing_candidate(2, raw_budget)
+            assert next_candidate is not None
+            assert next_candidate["through_ordinal"] >= 2
+            daemon.store.release_episode_annealing("episode-big", failed=False)
+        finally:
+            daemon.store.close()
+
+
+def test_annealing_single_oversized_turn_tiny_budget_keeps_verbatim_prefix():
+    with tempfile.TemporaryDirectory() as directory:
+        daemon = MomoiDaemon(config(directory))
+        try:
+            daemon.store.create_episode("极小预算", episode_id="episode-tiny")
+            event = IncomingMessage("ev-1", "ev-1", "ABCDEFGHIJKLMNOPQRST", 1, 1)
+            daemon.store.add_event(event)
+            daemon.store.begin_turn("turn-1", "owner", ["ev-1"])
+            daemon.store.commit_turn(
+                [event], event.text, AgentReply([]), turn_id="turn-1"
+            )
+            daemon.store.link_turn_to_episode("episode-tiny", "turn-1")
+            with daemon.store._db:
+                daemon.store._db.execute(
+                    "UPDATE conversation_episodes SET status='closed' WHERE id='episode-tiny'"
+                )
+            # Budget=5 equals marker width of "…[truncated]"; must still keep verbatim chars.
+            candidate = daemon.store.claim_episode_annealing_candidate(2, 5)
+            assert candidate is not None
+            assert candidate["through_ordinal"] == 1
+            content = str(candidate["messages"][0]["content"])
+            assert content and content != "…[truncated]"
+            assert "ABCDEFGHIJKLMNOPQRST".startswith(content)
+            assert estimate_tokens(content) <= 5
+            daemon.store.release_episode_annealing("episode-tiny", failed=False)
+        finally:
+            daemon.store.close()
+
+
+def test_maintenance_dialogue_enforces_token_budget_with_valid_xml_and_priority():
+    from datetime import datetime
+    from types import SimpleNamespace
+    from zoneinfo import ZoneInfo
+    from momoi.runtime.transcript.maintenance import maintenance_dialogue
+
+    store = SimpleNamespace(
+        timezone=ZoneInfo("Asia/Shanghai"),
+        context_timestamp=lambda value: datetime.fromtimestamp(
+            value, ZoneInfo("Asia/Shanghai")
+        ).isoformat(),
+    )
+    rows = [
+        {
+            "id": 1,
+            "turn_id": "pending-1",
+            "role": "user",
+            "content": "短待归类消息 A & B <tag>",
+            "created_at": 1,
+        },
+        {
+            "id": 2,
+            "turn_id": "pending-2",
+            "role": "assistant",
+            "content": ("待归类长回复 & <xml> " * 200),
+            "created_at": 2,
+            "delivery_state": "delivered",
+        },
+        {
+            "id": 3,
+            "turn_id": "ctx-1",
+            "role": "user",
+            "content": ("后续上下文超长消息 & <tag> " * 400),
+            "created_at": 3,
+        },
+    ]
+    budget = 220
+    messages, labels = maintenance_dialogue(
+        store,
+        rows,
+        ["pending-1", "pending-2", "ctx-1", "silent"],
+        token_budget=budget,
+        priority_turn_ids=["pending-1", "pending-2"],
+    )
+    assert set(labels) == {"pending-1", "pending-2", "ctx-1", "silent"}
+    text = messages[0]["content"]
+    assert estimate_tokens(text) <= budget
+    # Must parse as valid XML (no split entities such as "&am").
+    root = ElementTree.fromstring(text)
+    assert root.tag == "conversation_history"
+    # Short priority turn stays completely intact.
+    assert "短待归类消息 A &amp; B &lt;tag&gt;" in text
+    assert "…[truncated]" in text
+
+    # Extreme tiny budget drops trailing secondary shells first and stays valid XML.
+    tiny_messages, tiny_labels = maintenance_dialogue(
+        store,
+        rows,
+        ["pending-1", "pending-2", "ctx-1"],
+        token_budget=40,
+        priority_turn_ids=["pending-1", "pending-2"],
+    )
+    assert set(tiny_labels) == {"pending-1", "pending-2", "ctx-1"}
+    tiny_text = tiny_messages[0]["content"]
+    assert estimate_tokens(tiny_text) <= 40
+    assert ElementTree.fromstring(tiny_text).tag == "conversation_history"
+
+
+def test_episode_consolidation_respects_context_budget_with_preserve_transcript():
+    from momoi.runtime.agent.context_window import (
+        _estimate_context_tokens,
+        context_compaction_tokens,
+    )
+
+    async def _run() -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            cfg = replace(
+                config(directory),
+                max_input_tokens=8000,
+                context_compaction_ratio=0.8,
+            )
+            daemon = MomoiDaemon(cfg)
+            try:
+                for index in range(1, 4):
+                    event_id = f"oversize-ev-{index}"
+                    turn_id = f"oversize-turn-{index}"
+                    huge_user = f"第{index}轮讨论话题 & <detail> " + ("超长输入文本内容" * 400)
+                    huge_reply = f"第{index}轮回复摘要 & <reply> " + ("超长模型回复内容" * 400)
+                    event = IncomingMessage(event_id, event_id, huge_user, index, index)
+                    daemon.store.add_event(event)
+                    daemon.store.begin_turn(turn_id, "owner", [event_id])
+                    daemon.store.commit_turn(
+                        [event],
+                        event.text,
+                        AgentReply([huge_reply]),
+                        turn_id=turn_id,
+                    )
+                    outbox_id = daemon.store._db.execute(
+                        "SELECT id FROM outbox WHERE turn_id=?", (turn_id,)
+                    ).fetchone()["id"]
+                    daemon.store.mark_sent(int(outbox_id))
+
+                captured: list[dict[str, object]] = []
+
+                class Provider:
+                    def __init__(self) -> None:
+                        self.rounds = 0
+
+                    async def complete(
+                        self,
+                        system,
+                        messages,
+                        tools,
+                        *,
+                        require_tool: bool = False,
+                        required_tool: str | None = None,
+                    ):
+                        self.rounds += 1
+                        if self.rounds == 1:
+                            captured.append(
+                                {
+                                    "system": system,
+                                    "messages": messages,
+                                    "tools": tools,
+                                }
+                            )
+                            return workflow_response(
+                                "episode_classify_turns",
+                                {
+                                    "decisions": [
+                                        {
+                                            "turn_ids": ["T-1", "T-2", "T-3"],
+                                            "action": "new",
+                                            "key": "budget-topic",
+                                            "title": "超大批次归类话题",
+                                            "topics": ["预算保护"],
+                                            "entities": [],
+                                            "open_loops": [],
+                                        }
+                                    ]
+                                },
+                            )
+                        return ProviderResponse(
+                            [{"type": "text", "text": "done"}],
+                            [],
+                        )
+
+                daemon.provider = Provider()  # type: ignore[assignment]
+                candidate = daemon.store.claim_episode_consolidation_candidate(minimum=1)
+                assert candidate is not None
+                assert await daemon._consolidate_episode_turns(candidate)
+                assert len(captured) == 1
+                req = captured[0]
+                estimated = _estimate_context_tokens(
+                    req["system"], req["messages"], req["tools"]
+                )
+                assert estimated <= context_compaction_tokens(daemon.config)
+                assert estimated <= daemon.config.max_input_tokens
+                dialogue_xml = _content_text(req["messages"][0]["content"])
+                assert ElementTree.fromstring(dialogue_xml).tag == "conversation_history"
+                assert "…[truncated]" in dialogue_xml
+            finally:
+                daemon.store.close()
+
+    asyncio.run(_run())
