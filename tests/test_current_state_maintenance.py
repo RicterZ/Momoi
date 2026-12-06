@@ -155,6 +155,12 @@ def stage(store, source="source", kind="owner", *, commit=True):
     return system, messages
 
 
+def _content_text(content):
+    if isinstance(content, list):
+        return "".join(str(block.get("text", "")) for block in content if isinstance(block, dict))
+    return str(content)
+
+
 @pytest.mark.parametrize("kind", sorted(CURRENT_STATE_TRIGGER_STAGES))
 def test_completion_captures_tool_surface_and_waits_for_commit(daemon, kind):
     source = "source"
@@ -247,7 +253,7 @@ def test_completion_captures_tool_surface_and_waits_for_commit(daemon, kind):
     async def maintain(system, messages, tools, **kwargs):
         assert tools == surfaces[-1]
         assert system == daemon._system_with_tool_policies(daemon._system(planner=True), tools)
-        root = ElementTree.fromstring("<request>" + messages[-1]["content"] + "</request>")
+        root = ElementTree.fromstring("<request>" + _content_text(messages[-1]["content"]) + "</request>")
         assert root.find("source_evidence/turn").attrib == {
             "id": "T-1", "evidence": "none",
         }
@@ -294,13 +300,13 @@ def test_maintenance_uses_live_public_prefix_without_replaying_source_chain(daem
         assert system == daemon._system_with_tool_policies(daemon._system(planner=True), tools)
         assert system != original_system
         assert len(messages) >= 2
-        evidence = ElementTree.fromstring("<request>" + messages[-1]["content"] + "</request>")
+        evidence = ElementTree.fromstring("<request>" + _content_text(messages[-1]["content"]) + "</request>")
         assert evidence.find("source_evidence/turn").attrib == {
             "id": "T-1", "evidence": "none",
         }
         assert messages[-1]["role"] == "user"
         root = ElementTree.fromstring(
-            "<request>" + messages[-1]["content"] + "</request>"
+            "<request>" + _content_text(messages[-1]["content"]) + "</request>"
         )
         assert [node.tag for node in root] == [
             "pending_turns",
@@ -616,9 +622,9 @@ def test_state_batch_uses_committed_transcript_including_turns_outside_window(da
             # in the canonical transcript; neither copy may be silently lost.
             copies_in_history = str(messages[:-1]).count(f"CURRENT-{index}")
             assert rendered.count(f"CURRENT-{index}") == 1 + copies_in_history
-            assert messages[-1]["content"].count(f"CURRENT-{index}") == 1
+            assert _content_text(messages[-1]["content"]).count(f"CURRENT-{index}") == 1
         root = ElementTree.fromstring(
-            "<request>" + messages[-1]["content"] + "</request>"
+            "<request>" + _content_text(messages[-1]["content"]) + "</request>"
         )
         assert [node.attrib["id"] for node in root.findall("pending_turns/turn")] == [
             f"T-{index + 1}" for index in range(count)
@@ -653,7 +659,7 @@ def test_state_batch_includes_turns_arriving_after_threshold(daemon):
     async def complete(_system, messages, _tools, **_kwargs):
         calls.append(copy.deepcopy(messages))
         root = ElementTree.fromstring(
-            "<request>" + messages[-1]["content"] + "</request>"
+            "<request>" + _content_text(messages[-1]["content"]) + "</request>"
         )
         assert [node.attrib["id"] for node in root.findall("pending_turns/turn")] == [
             f"T-{index + 1}" for index in range(count)
@@ -705,7 +711,7 @@ def test_retry_uses_latest_snapshot_and_then_advances_queue(daemon):
         )
 
     async def complete(_system, messages, _tools, **kwargs):
-        assert "<value>home</value>" in messages[-1]["content"]
+        assert "<value>home</value>" in _content_text(messages[-1]["content"])
         return finish()
 
     daemon.provider = SimpleNamespace(
@@ -816,9 +822,10 @@ def test_maintenance_provider_receives_canonical_prefix_and_live_tools(daemon, c
         assert system == expected_system
         assert request_tools == tools
         assert messages[:-1] == (canonical[:2] if compact else canonical)
-        assert "<source_evidence>" in messages[-1]["content"]
-        assert "真实历史" in messages[-1]["content"]
-        assert "<state_update_contract>" in messages[-1]["content"]
+        tail = _content_text(messages[-1]["content"])
+        assert "<source_evidence>" in tail
+        assert "真实历史" in tail
+        assert "<state_update_contract>" in tail
         assert all("<source_evidence>" not in str(message) for message in messages[:-1])
         seen.append(True)
         return finish()

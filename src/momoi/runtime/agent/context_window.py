@@ -9,6 +9,7 @@ from ..context.presentation import recent_episode_lines
 from ..turn_support import (
     TurnBudgetExceeded,
     context_data_message,
+    mark_message_cache_breakpoint,
     truncate_tool_result_json,
 )
 
@@ -220,6 +221,7 @@ class ContextWindow:
                     ("memory_overrides", ""),
                     ("goal_directory", snapshot["goals"]),
                     ("memory_catalog", snapshot.get("catalog", "")), required=True,
+                    cache_control=False,
                 )
                 prefix["content"] = replacement["content"]
                 from ..transcript.recall import remove_folded_memory_evidence
@@ -232,6 +234,8 @@ class ContextWindow:
                 removed = sum(bool(m.get("_memory_change")) for m in messages[:history_messages])
                 messages[:] = [m for m in messages if not m.get("_memory_change")]
                 history_messages -= removed
+                if history_messages > 0 and not messages[history_messages - 1].get("_context_prefix"):
+                    mark_message_cache_breakpoint(messages[history_messages - 1])
                 estimated = size()
         if estimated > compaction_limit:
             evidence_ids = {

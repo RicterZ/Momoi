@@ -334,11 +334,15 @@ class SubagentWorkflow:
             f"{task['title']}\n{task['task']}", scope=WORKER_SCOPE, kinds=["practice"],
         )
         practices = select_worker_practices(scored)
-        messages = [{"role": "user", "content": (
-            f"<task id=\"{task_id}\" title=\"{task['title']}\" current_time=\"{now}\" "
-            f"workdir=\"{self.tool_executor.artifact_root.resolve()}\">\n"
-            f"{task['task']}\n</task>" + (worker_practices_text(practices) if WORKER_PRACTICE_INJECT else "")
-        )}]
+        messages = [{"role": "user", "content": [{
+            "type": "text",
+            "text": (
+                f"<task id=\"{task_id}\" title=\"{task['title']}\" current_time=\"{now}\" "
+                f"workdir=\"{self.tool_executor.artifact_root.resolve()}\">\n"
+                f"{task['task']}\n</task>" + (worker_practices_text(practices) if WORKER_PRACTICE_INJECT else "")
+            ),
+            "cache_control": {"type": "ephemeral"},
+        }]}]
         log_event(logger, logging.INFO, "subagent_started", task_id=task_id, turn_id=turn_id,
                   title=task["title"])
         if scored:

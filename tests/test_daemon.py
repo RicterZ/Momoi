@@ -2114,8 +2114,10 @@ class DaemonAsyncTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(final_tools, initial_tools)
         # The application requires a tool response independently of wire protocol.
         self.assertNotIn("tool_choice", llm_requests[6])
+        self.assertNotIn("cache_control", llm_requests[0]["system"][0])
+        self.assertNotIn("cache_control", llm_requests[0]["system"][1])
         self.assertEqual(
-            llm_requests[0]["system"][0]["cache_control"], {"type": "ephemeral"}
+            llm_requests[0]["system"][-1]["cache_control"], {"type": "ephemeral"}
         )
         # The Soul leads and the operating contract follows it, so the rules sit
         # closest to the conversation; capability guidance is appended last.

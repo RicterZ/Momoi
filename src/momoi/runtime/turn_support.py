@@ -134,8 +134,62 @@ def pack_user_context(*items: tuple[str, str]) -> str:
     )
 
 
+CACHE_CONTROL_EPHEMERAL: dict[str, str] = {"type": "ephemeral"}
+_NON_CACHEABLE_BLOCK_TYPES = frozenset({"thinking", "redacted_thinking"})
+
+
+def clear_message_cache_breakpoint(message: dict[str, Any]) -> None:
+    """Remove any cache_control markers from a message's content blocks."""
+    content = message.get("content")
+    if not isinstance(content, list):
+        return
+    for block in content:
+        if isinstance(block, dict):
+            block.pop("cache_control", None)
+
+
+def mark_message_cache_breakpoint(message: dict[str, Any]) -> bool:
+    """Attach an ephemeral cache_control breakpoint to the last cacheable block."""
+    content = message.get("content")
+    if isinstance(content, str):
+        if not content:
+            return False
+        message["content"] = [
+            {"type": "text", "text": content, "cache_control": dict(CACHE_CONTROL_EPHEMERAL)}
+        ]
+        return True
+    if not isinstance(content, list):
+        return False
+    for block in reversed(content):
+        if not isinstance(block, dict):
+            continue
+        block_type = block.get("type")
+        if block_type in _NON_CACHEABLE_BLOCK_TYPES:
+            continue
+        if block_type == "text" and not str(block.get("text") or ""):
+            continue
+        block["cache_control"] = dict(CACHE_CONTROL_EPHEMERAL)
+        return True
+    return False
+
+
+def place_moving_cache_breakpoint(
+    messages: list[dict[str, Any]], *, start_index: int = 0
+) -> bool:
+    """Keep exactly one moving cache breakpoint on the tail of messages[start_index:]."""
+    floor = max(0, start_index)
+    if floor >= len(messages):
+        return False
+    for message in messages[floor:]:
+        clear_message_cache_breakpoint(message)
+    for message in reversed(messages[floor:]):
+        if mark_message_cache_breakpoint(message):
+            return True
+    return False
+
+
 def context_data_message(
-    *items: tuple[str, str], required: bool = False
+    *items: tuple[str, str], required: bool = False, cache_control: bool = True
 ) -> dict[str, Any] | None:
     """Carry non-dialogue data ahead of the conversation it applies to.
 
@@ -157,16 +211,16 @@ def context_data_message(
         )
     if not text:
         return None
+    block: dict[str, Any] = {
+        "type": "text",
+        "text": text,
+    }
+    if cache_control:
+        block["cache_control"] = dict(CACHE_CONTROL_EPHEMERAL)
     return {
         "role": "user",
         "_context_prefix": True,
-        "content": [
-            {
-                "type": "text",
-                "text": text,
-                "cache_control": {"type": "ephemeral"},
-            }
-        ],
+        "content": [block],
     }
 
 

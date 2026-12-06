@@ -90,8 +90,14 @@ class PromptRenderer:
 
     def _workflow_system(self, rules: str) -> list[dict[str, Any]]:
         """Persona plus one private workflow's rules, without the Planner contract."""
-        return [{"type": "text", "text": text, "cache_control": {"type": "ephemeral"}}
-                for text in (self._persona(), rules.strip()) if text]
+        blocks: list[dict[str, Any]] = [
+            {"type": "text", "text": text}
+            for text in (self._persona(), rules.strip())
+            if text
+        ]
+        if blocks:
+            blocks[-1]["cache_control"] = {"type": "ephemeral"}
+        return blocks
 
     def _system(self, *, planner: bool = False) -> list[dict[str, Any]]:
         soul_prompt = self._persona()
@@ -105,20 +111,16 @@ class PromptRenderer:
         blocks: list[dict[str, Any]] = []
         # Identity first, operating contract second: the rules then sit closest to
         # the conversation, where their influence on the next step is strongest.
-        # Both are stable, so both stay inside the cached prefix.
+        # Both are stable, so both stay inside the cached prefix; the single
+        # system cache_control breakpoint is placed at the end by
+        # _system_with_tool_policies().
         for text in (soul_prompt, self._contract()):
             if text:
-                blocks.append(
-                    {
-                        "type": "text",
-                        "text": text,
-                        "cache_control": {"type": "ephemeral"},
-                    }
-                )
+                blocks.append({"type": "text", "text": text})
         surface = getattr(self, "tool_surface", None)
         index = surface.tool_index() if surface is not None else ""
         if index:
-            blocks.append({"type": "text", "text": index, "cache_control": {"type": "ephemeral"}})
+            blocks.append({"type": "text", "text": index})
         return blocks
 
     def _system_with_tool_policies(
@@ -127,7 +129,20 @@ class PromptRenderer:
         # Public capability guidance is identical across execution stages and
         # does not change when an external MCP group becomes visible.
         policies = [AGENDA_TOOL_POLICY.strip(), MEMORY_TOOL_POLICY.strip(), IMAGE_TOOL_POLICY.strip()]
-        return [*system, {"type": "text", "text": "# 可用能力使用指引\n\n" + "\n\n".join(policies)}]
+        prefix = [
+            {key: value for key, value in block.items() if key != "cache_control"}
+            if isinstance(block, dict)
+            else block
+            for block in system
+        ]
+        return [
+            *prefix,
+            {
+                "type": "text",
+                "text": "# 可用能力使用指引\n\n" + "\n\n".join(policies),
+                "cache_control": {"type": "ephemeral"},
+            },
+        ]
 
     def _workspace_heartbeat_guidance(self, *, log: bool = True) -> str:
         path = self.config.heartbeat_prompt_path

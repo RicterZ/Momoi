@@ -459,7 +459,9 @@ def test_worker_task_carries_scored_worker_practices_only(tmp_path, monkeypatch)
         seen = []
 
         async def complete(_system, messages, *_args, **_kwargs):
-            seen.append(messages[0]["content"])
+            content = messages[0]["content"]
+            assert isinstance(content, list) and content[-1]["cache_control"] == {"type": "ephemeral"}
+            seen.append("".join(str(b.get("text", "")) for b in content if isinstance(b, dict)))
             return ProviderResponse([], [ToolCall("f", "subagent_finish", {"outcome": "succeeded", "summary": "完成", "output_refs": []})])
 
         daemon.provider = type("P", (), {"complete": staticmethod(complete)})()

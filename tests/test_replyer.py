@@ -17,6 +17,12 @@ from momoi.integrations.request_context import requested_thinking_effort
 from momoi.observability.context import current_log_context
 from momoi.runtime.tool_contracts.qq_message import QQ_POKE_SPEC
 
+def _blocks_text(value):
+    if isinstance(value, list):
+        return "".join(str(block.get("text", "")) for block in value if isinstance(block, dict))
+    return str(value)
+
+
 class ReplyerStoreStub(ReplyerHistoryStore, SimpleNamespace):
     pass
 
@@ -196,7 +202,7 @@ def test_replyer_global_memory_prefix_without_goals(tmp_path, with_memory):
         assert 'SCOPED_ONLY_SENTINEL' not in text
         assert 'GOAL_SENTINEL' not in text
         assert '<goal_directory>' not in text
-        assert 'GLOBAL_STYLE_SENTINEL' not in system
+        assert 'GLOBAL_STYLE_SENTINEL' not in _blocks_text(system)
         return ProviderResponse([{'type': 'text', 'text': 'Hello back'}], [])
 
     try:
@@ -423,7 +429,7 @@ def test_replyer_isolated_request_and_actual_speech(tmp_path):
 
     async def complete(system, messages, tools):
         assert [tool['name'] for tool in tools] == ['qq_poke']
-        assert system == '测试人格\n\n测试表达'
+        assert system == [{'type': 'text', 'text': '测试人格\n\n测试表达', 'cache_control': {'type': 'ephemeral'}}]
         assert requested_thinking_effort() == 'low'
         assert current_log_context()['stage'] == 'replyer'
         assert current_log_context()['tool_call_id'] == 'c'
@@ -438,7 +444,7 @@ def test_replyer_isolated_request_and_actual_speech(tmp_path):
     assert requested_thinking_effort('default') == 'default'
     (tmp_path / 'SOUL.md').write_text('更新人格')
     async def empty(*args):
-        assert args[0].startswith('更新人格')
+        assert _blocks_text(args[0]).startswith('更新人格')
         return ProviderResponse([], [])
     replyer.provider.complete = empty
     assert asyncio.run(replyer.generate(ToolCall('c', 'reply', {'intent': '回应'}), request)) == []
@@ -706,7 +712,8 @@ def test_emotion_catalog_stays_in_shared_replyer_prefix(mode):
                             transcript_memory_context=lambda *args, **kwargs: empty_memory_state(), _memory_context=lambda rows: "", emotion_context=lambda: "emotion://happy 开心时使用")
     request = SimpleNamespace(delivery_channel=SimpleNamespace(name="test"), current_events=[], turn_id="t", round_number=1)
     async def complete(system, messages, tools):
-        assert "<emotion_catalog>" in system
+        assert "<emotion_catalog>" in _blocks_text(system)
+        assert system[-1]["cache_control"] == {"type": "ephemeral"}
         return ProviderResponse([{"type": "text", "text": "开心！\n\nemotion://happy\n\n下一句" if mode == "text" else "开心！"}], [])
     actual = asyncio.run(Replyer(config, store, SimpleNamespace(complete=complete)).generate(
         ToolCall("c", "reply", {"intent": "回应", "mode": mode}), request))
@@ -820,7 +827,8 @@ def test_replyer_active_dialogue_only_sent_and_latest_targets(tmp_path, suffix):
         text = str(messages)
         assert [message['role'] for message in messages] == ['user', 'user', 'assistant', 'user']
         assert 'OLD_IMAGE_INPUT' in messages[1]['content']
-        assert messages[2]['content'] == 'DELIVERED_REPLY'
+        assert _blocks_text(messages[2]['content']) == 'DELIVERED_REPLY'
+        assert messages[2]['content'][-1]['cache_control'] == {'type': 'ephemeral'}
         assert 'LATEST_INPUT' not in str(messages[1:-1])
         task = ElementTree.fromstring('<task>' + messages[-1]['content'][0]['text'] + '</task>')
         assert [node.tag for node in task] == ['to_reply', 'intent']
@@ -839,7 +847,7 @@ def test_replyer_active_dialogue_only_sent_and_latest_targets(tmp_path, suffix):
         assert 'image-event' not in text and 'new-event' not in text
         assert '<history>' not in messages[1]['content']
         assert '没有待回复的消息' not in text
-        assert '旧消息、旧图片和已经演过的情节视为已经回应过' in system
+        assert '旧消息、旧图片和已经演过的情节视为已经回应过' in _blocks_text(system)
         channel.content_blocks.assert_not_called()
         return ProviderResponse([{'type': 'text', 'text': 'Continue latest'}], [])
 
@@ -897,7 +905,8 @@ def test_replyer_without_target_contains_only_intent(tmp_path):
     async def complete(system, messages, tools):
         from xml.etree import ElementTree
         text = str(messages)
-        assert '我不是说了吗' in messages[1]['content']
+        assert '我不是说了吗' in _blocks_text(messages[1]['content'])
+        assert messages[1]['content'][-1]['cache_control'] == {'type': 'ephemeral'}
         task = ElementTree.fromstring('<task>' + messages[-1]['content'][0]['text'] + '</task>')
         assert [node.tag for node in task] == ['proactive', 'intent']
         assert task.find('proactive').get('now')
@@ -1028,7 +1037,7 @@ def test_recalled_reply_is_marked_in_place_without_replaying_recall_tool(tmp_pat
             assert store.turn_exchanges(['first-turn'])['first-turn'] == [original_exchange]
 
         async def complete(system, messages, tools):
-            assert [m['content'] for m in messages if m['role'] == 'assistant'] == expected
+            assert [_blocks_text(m['content']) for m in messages if m['role'] == 'assistant'] == expected
             assert 'qq_recall_message' not in str(messages)
             assert 'new request' in str(messages[-1])
             return ProviderResponse([{'type': 'text', 'text': 'ok'}], [])

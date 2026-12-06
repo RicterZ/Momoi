@@ -19,7 +19,7 @@ def test_smoke_uses_real_replyer_without_semantic_pass():
     assert result['reply']
     assert result['exchanges']
     assert '虚构测试' in json.dumps(result['exchanges'], ensure_ascii=False)
-    assert '虚构交互测评' in result['exchanges'][0]['system']
+    assert '虚构交互测评' in json.dumps(result['exchanges'][0]['system'], ensure_ascii=False)
 
 
 @pytest.mark.parametrize('checks', [[], [

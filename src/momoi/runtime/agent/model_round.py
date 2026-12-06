@@ -8,6 +8,7 @@ from ...observability.context import log_context, new_trace_id
 from ...models import ProviderResponse, TurnDraft
 from ...integrations.request_context import model_request
 from ...memory.text import estimate_tokens
+from ..turn_support import place_moving_cache_breakpoint
 from .context_window import ContextWindow
 from .protocol import owner_request_messages
 
@@ -89,6 +90,7 @@ class ModelRoundRunner:
                     request_tools,
                     history_messages,
                 )
+            place_moving_cache_breakpoint(messages, start_index=history_messages)
             request_messages = (
                 owner_request_messages(messages)
                 if authority == "owner"

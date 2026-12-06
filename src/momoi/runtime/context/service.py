@@ -9,7 +9,7 @@ from .memory_search import filtered_candidates
 from ...storage.memory.catalog import MOMOI_MEMORY_TAGS
 from .selection import RecallSelection, TOPIC_CANDIDATE_LIMIT, select_topics
 from ..agent.context_window import context_compaction_tokens
-from ..turn_support import context_data_message
+from ..turn_support import context_data_message, mark_message_cache_breakpoint
 from .presentation import heartbeat_self_state_lines, recent_episode_lines
 from .rendering import assemble_main_context
 from .retrieval import build_plan_retrieval, recall_episode_window, select_plan_recall_queries
@@ -216,6 +216,8 @@ class ContextService:
                 "role": "user", "content": event["content"],
                 "_memory_change": event["revision"], "_context_prefix": True,
             })
+        if history:
+            mark_message_cache_breakpoint(history[-1])
         goals = self.owner_context_baseline()["goal_directory"]
         catalog = self.store.memory_catalog_context()
         prefix = context_data_message(
@@ -224,6 +226,7 @@ class ContextService:
             ("goal_directory", goals),
             ("memory_catalog", catalog),
             required=True,
+            cache_control=False,
         )
         prefix["_memory_snapshot"] = {
             "access_generation": memory_state["access_generation"],

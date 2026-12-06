@@ -179,11 +179,20 @@ def test_shared_workflows_replay_identical_prefix_and_changes(tmp_path):
     baseline = daemon.shared_turn_context("owner")["messages"]
     store.update_memory_content(identifier, "新记忆")
     contexts = [daemon.shared_turn_context(stage)["messages"] for stage in stages]
+    def strip_bp(message):
+        content = message["content"]
+        if (isinstance(content, list) and len(content) == 1
+                and set(content[0]) == {"type", "text", "cache_control"}
+                and content[0]["type"] == "text"):
+            return {**message, "content": content[0]["text"]}
+        return message
+
     assert len({json.dumps(c, sort_keys=True) for c in contexts}) == 1
     assert contexts[0][0]["content"] == baseline[0]["content"]
-    assert contexts[0][:-1][1:] == baseline[1:]
+    assert [strip_bp(m) for m in contexts[0][:-1][1:]] == [strip_bp(m) for m in baseline[1:]]
     assert contexts[0][-1]["_memory_change"]
-    assert "新记忆" in contexts[0][-1]["content"]
+    assert "新记忆" in json.dumps(contexts[0][-1]["content"], ensure_ascii=False)
+    assert contexts[0][-1]["content"][-1]["cache_control"] == {"type": "ephemeral"}
     store.transcript_window_turn_limit(8, 16, force_compact=True)
     compacted = daemon.shared_turn_context("owner")["messages"]
     assert "新记忆" in json.dumps(compacted[0]["content"], ensure_ascii=False)

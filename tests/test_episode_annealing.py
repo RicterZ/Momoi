@@ -24,8 +24,15 @@ from momoi.storage import EPISODE_CONSOLIDATION_BATCH_SIZE, EPISODE_CONSOLIDATIO
 from momoi.memory.text import estimate_tokens
 
 
-def prompt_section(prompt: str, name: str) -> str:
-    match = re.search(rf"<{name}>\n(.*?)\n</{name}>", prompt, re.DOTALL)
+def _content_text(content: object) -> str:
+    if isinstance(content, list):
+        return "".join(str(block.get("text", "")) for block in content if isinstance(block, dict))
+    return str(content)
+
+
+def prompt_section(prompt: object, name: str) -> str:
+    text = _content_text(prompt)
+    match = re.search(rf"<{name}>\n(.*?)\n</{name}>", text, re.DOTALL)
     if match is None:
         raise AssertionError(f"missing prompt section: {name}")
     return match.group(1)
@@ -764,7 +771,7 @@ class EpisodeAnnealingTest(unittest.IsolatedAsyncioTestCase):
                     **_: object,
                 ) -> ProviderResponse:
                     self.assertEqual(tools, [EPISODE_SUMMARY_FINISH_SPEC])
-                    prompt = str(messages[0]["content"])
+                    prompt = _content_text(messages[0]["content"])
                     provider_self.prompts.append(prompt)
                     claims = [
                         {
@@ -994,7 +1001,7 @@ class EpisodeAnnealingTest(unittest.IsolatedAsyncioTestCase):
                     **_: object,
                 ) -> ProviderResponse:
                     message = annealing_items(
-                        str(messages[0]["content"]), "new_messages", "Message"
+                        _content_text(messages[0]["content"]), "new_messages", "Message"
                     )[0]
                     response = {
                         "claims": [
@@ -1052,7 +1059,7 @@ class EpisodeAnnealingTest(unittest.IsolatedAsyncioTestCase):
                             "episode_cue_admit", {"supported_indices": [0]}
                         )
                     message = annealing_items(
-                        str(messages[0]["content"]), "new_messages", "Message"
+                        _content_text(messages[0]["content"]), "new_messages", "Message"
                     )[0]
                     return workflow_response(
                         "episode_summary_finish",
@@ -1198,7 +1205,7 @@ class EpisodeAnnealingTest(unittest.IsolatedAsyncioTestCase):
                         ids = re.findall(
                             r'<turn id="([^"]+)"',
                             prompt_section(
-                                str(messages[-1]["content"]), "pending_turns"
+                                _content_text(messages[-1]["content"]), "pending_turns"
                             ),
                             re.MULTILINE,
                         )
@@ -1242,7 +1249,7 @@ class EpisodeAnnealingTest(unittest.IsolatedAsyncioTestCase):
                             reasoning="split the fixed batch safely",
                         )
                     message = annealing_items(
-                        str(messages[0]["content"]), "new_messages", "Message"
+                        _content_text(messages[0]["content"]), "new_messages", "Message"
                     )[0]
                     return workflow_response(
                         "episode_summary_finish",
@@ -1369,7 +1376,7 @@ class EpisodeAnnealingTest(unittest.IsolatedAsyncioTestCase):
                         ids = re.findall(
                             r'<turn id="([^"]+)"',
                             prompt_section(
-                                str(messages[-1]["content"]), "pending_turns"
+                                _content_text(messages[-1]["content"]), "pending_turns"
                             ),
                             re.MULTILINE,
                         )

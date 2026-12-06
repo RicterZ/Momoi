@@ -13,7 +13,12 @@ from ...storage.conversation.transcripts import mark_recalled_messages
 from ...storage.delivery.emotions import EMOTION_REACTION_POLICY
 from ...storage.delivery.actions import QQ_POKE_MARKER, QQ_POKE_DESCRIPTION
 from ..transcript.replyer import visible_dialogue
-from ..turn_support import context_data_message, tool_result_block
+from ..turn_support import (
+    context_data_message,
+    mark_message_cache_breakpoint,
+    place_moving_cache_breakpoint,
+    tool_result_block,
+)
 from ..tool_contracts.qq_message import QQ_POKE_SPEC
 from .protocol import assistant_history_message
 
@@ -137,7 +142,7 @@ class Replyer(ReplyerBase):
     async def generate(self, call, request, *, poke_already_sent=False):
         soul = self.expression_prompt()
         guide = prompt_text(self.config, "REPLYER.md", files("momoi").joinpath("prompts/replyer.md").read_text(encoding="utf-8"))
-        system = "\n\n".join(part for part in (soul, guide) if part)
+        system_text = "\n\n".join(part for part in (soul, guide) if part)
         history_channel = getattr(request.delivery_channel, "dialogue_channel", request.delivery_channel.name)
         rows = self.store.replyer_history_rows(history_channel)
         reset_at = getattr(self.store, "replyer_reset_at", lambda _: 0)(history_channel)
@@ -196,8 +201,11 @@ class Replyer(ReplyerBase):
                     target_blocks.extend(request.delivery_channel.content_blocks(event.segments))
                 continue
             history_rows.append(row)
-        messages = [memory_prefix, *visible_dialogue(
-            history_rows, timezone=self.config.timezone, memory_events=memory_state["events"])]
+        dialogue = visible_dialogue(
+            history_rows, timezone=self.config.timezone, memory_events=memory_state["events"])
+        if dialogue:
+            mark_message_cache_breakpoint(dialogue[-1])
+        messages = [memory_prefix, *dialogue]
         mode = call.arguments.get("mode", "text")
         if mode not in {"text", "voice"}:
             raise ValueError("invalid reply mode")
@@ -214,8 +222,9 @@ class Replyer(ReplyerBase):
                 raise ValueError("quote target must be a known, unrecalled QQ message")
         emotions = self.store.emotion_context()
         if emotions.strip():
-            system += "\n\n<emotion_catalog>\n" + emotions + "\n</emotion_catalog>\n" + EMOTION_REACTION_POLICY
-            system += "\n文字模式选用表情时，将 emotion:// 标识单独作为一个气泡，用空行与文字分隔；只能使用目录中的标识。语音模式只生成朗读文本。"
+            system_text += "\n\n<emotion_catalog>\n" + emotions + "\n</emotion_catalog>\n" + EMOTION_REACTION_POLICY
+            system_text += "\n文字模式选用表情时，将 emotion:// 标识单独作为一个气泡，用空行与文字分隔；只能使用目录中的标识。语音模式只生成朗读文本。"
+        system = [{"type": "text", "text": system_text, "cache_control": {"type": "ephemeral"}}] if system_text else []
         now = datetime.now(ZoneInfo(str(self.config.timezone))).isoformat()
         blocks = []
         if target_blocks:
@@ -251,6 +260,7 @@ class Replyer(ReplyerBase):
                 merged_blocks[-1]["text"] += block["text"]
             else:
                 merged_blocks.append(dict(block))
+        target_start = len(messages)
         messages.append({"role": "user", "content": merged_blocks})
         parent_call_id = current_log_context().get("call_id", request.call_id if hasattr(request, "call_id") else "")
         owner_revision = getattr(self.store, "owner_channel_revision", lambda _: None)(request.delivery_channel.name)
@@ -258,10 +268,11 @@ class Replyer(ReplyerBase):
                          round=request.round_number, channel=request.delivery_channel.name,
                          tool_call_id=call.id), model_request(thinking_effort=self.config.thinking_stages.get("replyer") or "low"):
             for _ in range(4):
+                place_moving_cache_breakpoint(messages, start_index=target_start)
                 with log_context(call_id=new_trace_id()):
                     response = await self.provider.complete(system, messages, [QQ_POKE_SPEC])
                 usage = response.usage or {}
-                self.store.record_turn_usage(request.turn_id, int(usage.get("input", estimate_tokens(system + str(messages)))),
+                self.store.record_turn_usage(request.turn_id, int(usage.get("input", estimate_tokens(system_text + str(messages)))),
                                              int(usage.get("output", estimate_tokens(str(response.content)))))
                 if not response.tool_calls:
                     break
