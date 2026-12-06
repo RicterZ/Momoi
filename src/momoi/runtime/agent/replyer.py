@@ -2,6 +2,7 @@
 from importlib.resources import files
 from datetime import datetime
 from zoneinfo import ZoneInfo
+import inspect
 import json
 from xml.sax.saxutils import escape
 
@@ -9,6 +10,10 @@ from ...channel import strip_media_annotations
 from ...integrations.request_context import model_request
 from ...observability.context import log_context, new_trace_id, current_log_context
 from ...memory.text import estimate_tokens
+from ...storage.conversation.replyer import (
+    _drop_oldest_history_unit,
+    _retain_recent_history_rows,
+)
 from ...storage.conversation.transcripts import mark_recalled_messages
 from ...storage.delivery.emotions import EMOTION_REACTION_POLICY
 from ...storage.delivery.actions import QQ_POKE_MARKER, QQ_POKE_DESCRIPTION
@@ -20,6 +25,7 @@ from ..turn_support import (
     tool_result_block,
 )
 from ..tool_contracts.qq_message import QQ_POKE_SPEC
+from .context_window import _estimate_context_tokens, context_compaction_tokens
 from .protocol import assistant_history_message
 
 
@@ -144,7 +150,17 @@ class Replyer(ReplyerBase):
         guide = prompt_text(self.config, "REPLYER.md", files("momoi").joinpath("prompts/replyer.md").read_text(encoding="utf-8"))
         system_text = "\n\n".join(part for part in (soul, guide) if part)
         history_channel = getattr(request.delivery_channel, "dialogue_channel", request.delivery_channel.name)
-        rows = self.store.replyer_history_rows(history_channel)
+        max_input_tokens = getattr(self.config, "max_input_tokens", None)
+        compaction_limit = (
+            min(int(max_input_tokens), context_compaction_tokens(self.config))
+            if isinstance(max_input_tokens, int) and max_input_tokens > 0
+            else None
+        )
+        history_loader = self.store.replyer_history_rows
+        if compaction_limit is not None and "max_tokens" in inspect.signature(history_loader).parameters:
+            rows = history_loader(history_channel, max_tokens=max(1, compaction_limit // 2))
+        else:
+            rows = history_loader(history_channel)
         reset_at = getattr(self.store, "replyer_reset_at", lambda _: 0)(history_channel)
         # Active inputs/progress are not archived until commit_turn. Project them
         # here without changing the persisted history window or commit lifecycle.
@@ -201,11 +217,6 @@ class Replyer(ReplyerBase):
                     target_blocks.extend(request.delivery_channel.content_blocks(event.segments))
                 continue
             history_rows.append(row)
-        dialogue = visible_dialogue(
-            history_rows, timezone=self.config.timezone, memory_events=memory_state["events"])
-        if dialogue:
-            mark_message_cache_breakpoint(dialogue[-1])
-        messages = [memory_prefix, *dialogue]
         mode = call.arguments.get("mode", "text")
         if mode not in {"text", "voice"}:
             raise ValueError("invalid reply mode")
@@ -260,8 +271,37 @@ class Replyer(ReplyerBase):
                 merged_blocks[-1]["text"] += block["text"]
             else:
                 merged_blocks.append(dict(block))
+        target_message = {"role": "user", "content": merged_blocks}
+        dialogue = visible_dialogue(
+            history_rows, timezone=self.config.timezone, memory_events=memory_state["events"])
+        if compaction_limit is not None:
+            estimated = _estimate_context_tokens(
+                system, [memory_prefix, *dialogue, target_message], [QQ_POKE_SPEC]
+            )
+            if estimated > compaction_limit and history_rows:
+                trimmed_rows = _retain_recent_history_rows(history_rows)
+                if len(trimmed_rows) < len(history_rows):
+                    dialogue = visible_dialogue(
+                        trimmed_rows, timezone=self.config.timezone, memory_events=memory_state["events"])
+                    estimated = _estimate_context_tokens(
+                        system, [memory_prefix, *dialogue, target_message], [QQ_POKE_SPEC]
+                    )
+                else:
+                    trimmed_rows = list(history_rows)
+                while estimated > compaction_limit and trimmed_rows:
+                    trimmed_rows = _drop_oldest_history_unit(trimmed_rows)
+                    dialogue = visible_dialogue(
+                        trimmed_rows, timezone=self.config.timezone, memory_events=memory_state["events"])
+                    estimated = _estimate_context_tokens(
+                        system, [memory_prefix, *dialogue, target_message], [QQ_POKE_SPEC]
+                    )
+            if estimated > compaction_limit and dialogue:
+                dialogue = []
+        if dialogue:
+            mark_message_cache_breakpoint(dialogue[-1])
+        messages = [memory_prefix, *dialogue]
         target_start = len(messages)
-        messages.append({"role": "user", "content": merged_blocks})
+        messages.append(target_message)
         parent_call_id = current_log_context().get("call_id", request.call_id if hasattr(request, "call_id") else "")
         owner_revision = getattr(self.store, "owner_channel_revision", lambda _: None)(request.delivery_channel.name)
         with log_context(parent_call_id=parent_call_id, stage="replyer", turn_id=request.turn_id, call_id=new_trace_id(),
@@ -272,7 +312,7 @@ class Replyer(ReplyerBase):
                 with log_context(call_id=new_trace_id()):
                     response = await self.provider.complete(system, messages, [QQ_POKE_SPEC])
                 usage = response.usage or {}
-                self.store.record_turn_usage(request.turn_id, int(usage.get("input", estimate_tokens(system_text + str(messages)))),
+                self.store.record_turn_usage(request.turn_id, int(usage.get("input", _estimate_context_tokens(system, messages, [QQ_POKE_SPEC]))),
                                              int(usage.get("output", estimate_tokens(str(response.content)))))
                 if not response.tool_calls:
                     break

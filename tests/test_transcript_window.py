@@ -459,3 +459,42 @@ class TranscriptWindowTest(unittest.TestCase):
                     store._db.execute('UPDATE turn_journal SET created_at=? WHERE turn_id=?', (end-1, turn))
             self.assertEqual(set(store.turn_exchanges(['inside', 'left', 'right'], window=(100, 200))), {'inside'})
             self.assertEqual(set(store.turn_exchanges(['inside', 'left', 'right'])), {'inside', 'left', 'right'})
+
+    def test_recent_conversation_messages_counts_turn_journal_and_breaks_timestamp_ties(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store = Store(Path(directory) / "store.sqlite3")
+            try:
+                for turn_id, text, updated_at in (
+                    ("turn-a", "first", 100.0),
+                    ("turn-b", "second", 100.0),
+                    ("turn-c", "third", 200.0),
+                ):
+                    event = IncomingMessage(turn_id, turn_id, text, updated_at, updated_at)
+                    store.add_event(event)
+                    store.begin_turn(turn_id, "owner", [turn_id])
+                    store.commit_turn([event], text, AgentReply([]), turn_id=turn_id)
+                    with store._db:
+                        store._db.execute(
+                            "UPDATE turns SET updated_at=? WHERE id=?",
+                            (updated_at, turn_id),
+                        )
+                # Identical updated_at uses t.id DESC tie-breaker, so turn-b precedes turn-a.
+                tied = store.recent_conversation_messages(2, 10000)
+                self.assertEqual([row["turn_id"] for row in tied], ["turn-b", "turn-c"])
+
+                # Add a large tool exchange to turn-c; even though messages.content is tiny,
+                # the token budget must account for turn_journal assistant_exchange size.
+                store.append_turn_journal(
+                    "turn-c",
+                    "assistant_exchange",
+                    {
+                        "content": [{"type": "tool_use", "id": "t1", "name": "read_file", "input": {"path": "doc.txt"}}],
+                        "results": [{"type": "tool_result", "tool_use_id": "t1", "content": "工具输出" * 500}],
+                    },
+                    trust="runtime",
+                )
+                budgeted = store.recent_conversation_messages(3, 500)
+                # Always retains the latest turn (turn-c), but stops before adding older turns.
+                self.assertEqual([row["turn_id"] for row in budgeted], ["turn-c"])
+            finally:
+                store.close()

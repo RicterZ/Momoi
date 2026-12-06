@@ -2,7 +2,7 @@ import json
 import logging
 
 from ...observability.events import log_event
-from ...memory.text import estimate_tokens, truncate_tokens
+from ...memory.text import estimate_structured_tokens, estimate_tokens, truncate_tokens
 
 logger = logging.getLogger(__name__)
 
@@ -337,6 +337,44 @@ class TranscriptStore:
             rows = [row for row in rows if row["turn_id"] in identifiers]
         return mark_recalled_messages(self._db, [dict(row) for row in reversed(rows)])
 
+    def _turn_exchange_tokens(self, turn_ids: list[str]) -> dict[str, int]:
+        ordered_ids = [str(turn_id) for turn_id in dict.fromkeys(turn_ids) if turn_id]
+        if not ordered_ids:
+            return {}
+        parent_ids = {turn_id: turn_id for turn_id in ordered_ids}
+        placeholders = ",".join("?" for _ in ordered_ids)
+        linked = self._db.execute(
+            f"""SELECT DISTINCT m.turn_id AS parent_id, o.turn_id AS executor_id
+                FROM messages AS m JOIN outbox AS o ON o.id=m.outbox_id
+                JOIN turns AS t ON t.id=o.turn_id
+                WHERE m.turn_id IN ({placeholders})
+                  AND o.turn_id != m.turn_id AND t.workflow_kind='reply_followup'
+                  AND t.state='completed'""",
+            tuple(ordered_ids),
+        ).fetchall()
+        for row in linked:
+            parent_ids[str(row["executor_id"])] = str(row["parent_id"])
+        query_ids = list(parent_ids)
+        query_placeholders = ",".join("?" for _ in query_ids)
+        rows = self._db.execute(
+            f"""SELECT turn_id, payload_json
+                FROM turn_journal
+                WHERE turn_id IN ({query_placeholders}) AND item_type='assistant_exchange'""",
+            tuple(query_ids),
+        ).fetchall()
+        totals: dict[str, int] = {}
+        for row in rows:
+            parent_id = parent_ids[str(row["turn_id"])]
+            raw = str(row["payload_json"])
+            try:
+                payload = json.loads(raw)
+            except ValueError:
+                tokens = estimate_tokens(raw)
+            else:
+                tokens = estimate_structured_tokens(payload)
+            totals[parent_id] = totals.get(parent_id, 0) + tokens
+        return totals
+
     def recent_conversation_messages(
         self,
         turn_limit: int,
@@ -358,7 +396,7 @@ class TranscriptStore:
                      )
                )
                  AND (? IS NULL OR t.updated_at < ?)
-               ORDER BY t.updated_at DESC LIMIT ?""",
+               ORDER BY t.updated_at DESC, t.id DESC LIMIT ?""",
             (before_timestamp, before_timestamp, turn_limit),
         ).fetchall()
         if not turns:
@@ -370,13 +408,17 @@ class TranscriptStore:
         by_turn: dict[str, list[dict[str, object]]] = {}
         for item in rows:
             by_turn.setdefault(str(item["turn_id"]), []).append(item)
+        exchange_tokens = self._turn_exchange_tokens(turn_ids)
         selected: list[list[dict[str, object]]] = []
         used = 0
         for turn_id in turn_ids:
             group = by_turn.get(turn_id, [])
             if not group:
                 continue
-            size = sum(estimate_tokens(str(item["content"])) for item in group)
+            size = (
+                sum(estimate_tokens(str(item["content"])) for item in group)
+                + exchange_tokens.get(turn_id, 0)
+            )
             if selected and used + size > token_budget:
                 break
             selected.append(group)

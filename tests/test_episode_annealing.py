@@ -705,7 +705,7 @@ class EpisodeAnnealingTest(unittest.IsolatedAsyncioTestCase):
             for ordinal in range(1, 11):
                 add_turn(daemon, ordinal)
 
-            candidate = daemon.store.claim_episode_annealing_candidate(2, 30)
+            candidate = daemon.store.claim_episode_annealing_candidate(2, 60)
 
             self.assertIsNotNone(candidate)
             self.assertEqual(candidate["through_ordinal"], 2)
@@ -714,7 +714,7 @@ class EpisodeAnnealingTest(unittest.IsolatedAsyncioTestCase):
                     estimate_tokens(str(message["content"]))
                     for message in candidate["messages"]
                 ),
-                30,
+                60,
             )
             daemon.store.release_episode_annealing("episode-main")
             daemon.store.close()

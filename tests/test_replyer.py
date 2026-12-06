@@ -1199,6 +1199,81 @@ def test_replyer_renders_structured_intent_tone_guidance_and_optional_facts():
     assert "<facts>" not in seen[1]
 
 
+def test_replyer_trims_oversized_history_window_within_token_budget():
+    from momoi.runtime.agent.context_window import _estimate_context_tokens
+
+    long_rows = [
+        {
+            "id": index,
+            "turn_id": f"turn-{index // 2}",
+            "role": "user" if index % 2 == 0 else "assistant",
+            "content": f"历史消息{index}：" + ("长内容" * 200),
+            "created_at": float(index + 1),
+            "delivery_state": "delivered",
+        }
+        for index in range(48)
+    ]
+    config = SimpleNamespace(
+        soul_prompt_path=None,
+        soul_prompt="测试人格",
+        timezone="UTC",
+        thinking_stages={},
+        max_input_tokens=8000,
+        context_compaction_ratio=0.9,
+    )
+    store = ReplyerStoreStub(
+        _db=empty_replyer_db(),
+        replyer_history_rows=lambda channel: list(long_rows),
+        record_turn_usage=Mock(),
+        transcript_memory_context=lambda *args, **kwargs: empty_memory_state(),
+        _memory_context=lambda rows: "",
+        emotion_context=lambda: "",
+    )
+    images = [
+        {
+            "type": "image",
+            "source": {"type": "base64", "media_type": "image/png", "data": "A" * 40000},
+        }
+        for _ in range(2)
+    ]
+    event = IncomingMessage(
+        "evt-img",
+        "evt-img",
+        "看看这两张图",
+        100.0,
+        100.0,
+        channel="test",
+        segments=[{"type": "image", "data": {"file": "a.png"}}],
+    )
+    request = SimpleNamespace(
+        delivery_channel=SimpleNamespace(name="test", content_blocks=lambda _: list(images)),
+        current_events=[event],
+        turn_id="current-turn",
+        round_number=1,
+    )
+    captured = []
+
+    async def complete(system, messages, tools):
+        captured.append((system, messages, tools))
+        return ProviderResponse([{"type": "text", "text": "收到了"}], [])
+
+    replyer = Replyer(config, store, SimpleNamespace(complete=complete))
+    bubbles = asyncio.run(
+        replyer.generate(
+            ToolCall("c1", "reply", {"intent": "简短回应图片", "tone_guidance": "1句话"}),
+            request,
+        )
+    )
+    assert bubbles == ["收到了"]
+    system, messages, tools = captured[0]
+    # Must shrink the 48-row history so total request fits compaction limit (7200).
+    assert _estimate_context_tokens(system, messages, tools) <= 7200
+    assert len(messages) < 2 + len(long_rows)
+    # Latest target message with both images is preserved intact.
+    target_blocks = messages[-1]["content"]
+    assert sum(1 for block in target_blocks if block.get("type") == "image") == 2
+
+
 def test_native_transcript_normalizes_legacy_reply_calls_with_tone_guidance():
     from momoi.runtime.transcript.native import render_exchanges
 

@@ -1791,7 +1791,7 @@ class StorageMemoryTest(unittest.TestCase):
                         """INSERT INTO messages
                            (turn_id, role, content, created_at, source_event_ids_json)
                            VALUES (?, 'assistant', ?, ?, '[]')""",
-                        (turn_id, f"第{ordinal}页" + "细节" * 5000, ordinal),
+                        (turn_id, f"第{ordinal}页" + "细节" * 3000, ordinal),
                     )
                 store.link_turn_to_episode("long-episode", turn_id)
 
@@ -1895,7 +1895,7 @@ class StorageMemoryTest(unittest.TestCase):
                     """INSERT INTO messages
                        (turn_id, role, content, created_at, source_event_ids_json)
                        VALUES (?, 'assistant', ?, 1, '[]')""",
-                    (turn_id, "甲" * 35000 + secret),
+                    (turn_id, "甲" * 20000 + secret),
                 )
             store.link_turn_to_episode("oversized", turn_id)
 

@@ -181,7 +181,7 @@ class DaemonTest(unittest.TestCase):
 
     def test_context_budget_ignores_embedded_image_bytes(self) -> None:
         daemon = object.__new__(MomoiDaemon)
-        daemon.config = SimpleNamespace(max_input_tokens=1000)
+        daemon.config = SimpleNamespace(max_input_tokens=2000)
         messages = [
             {"role": "user", "content": "需要保留的历史"},
             {

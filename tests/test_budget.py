@@ -4,14 +4,24 @@ import math
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from momoi.memory.text import MemoryTextFitter
+from momoi.memory.text import (
+    IMAGE_BLOCK_TOKEN_ESTIMATE,
+    MemoryTextFitter,
+    NON_ASCII_TOKENS_PER_CHAR,
+    estimate_tokens,
+    strip_embedded_image_data,
+    truncate_tokens,
+)
 from momoi.runtime.agent.budget import (
     SectionBudgetAllocator,
     TextSizer,
     ToolResultFitter,
 )
+from momoi.runtime.agent.context_window import (
+    _estimate_context_tokens,
+    _without_embedded_image_data,
+)
 from momoi.runtime.turn_support import truncate_tool_result_json
-from momoi.memory.text import estimate_tokens, truncate_tokens
 
 
 class BudgetTests(unittest.TestCase):
@@ -20,8 +30,14 @@ class BudgetTests(unittest.TestCase):
         for text in samples:
             with self.subTest(text_length=len(text)):
                 ascii_chars = sum(ord(char) < 128 for char in text)
-                expected = max(1, math.ceil(len(text) - ascii_chars + ascii_chars / 4))
+                non_ascii_chars = len(text) - ascii_chars
+                expected = max(
+                    1,
+                    (non_ascii_chars * 36 + ascii_chars * 5 + 19) // 20,
+                )
                 self.assertEqual(estimate_tokens(text), expected)
+        self.assertGreaterEqual(NON_ASCII_TOKENS_PER_CHAR, 1.7)
+        self.assertEqual(estimate_tokens("中文" * 1000), 3600)
 
     def test_disabled_token_budget_skips_estimation_but_enforces_time(self):
         from momoi.runtime.agent.context_window import ContextWindow
@@ -44,18 +60,73 @@ class BudgetTests(unittest.TestCase):
         sizer = TextSizer()
         fitter = MemoryTextFitter(sizer)
         self.assertEqual(estimate_tokens(""), 1)
-        self.assertEqual(estimate_tokens("abcd你"), 2)
+        self.assertEqual(estimate_tokens("abcd你"), 3)
         self.assertEqual(sizer.estimate("abcd你"), estimate_tokens("abcd你"))
         self.assertEqual(truncate_tokens("abc", 0), "")
         self.assertEqual(truncate_tokens("abc", 1), "abc")
         self.assertEqual(truncate_tokens("abcd", 1), "abcd")
         self.assertEqual(truncate_tokens("abcde", 1), "abcd")
-        self.assertEqual(truncate_tokens("你好", 2), "你好")
+        self.assertEqual(truncate_tokens("你好", 4), "你好")
+        self.assertEqual(truncate_tokens("你好", 2), "你")
         self.assertEqual(fitter.truncate("abcde", 1), truncate_tokens("abcde", 1))
+        excerpt = fitter.excerpt("前文 关键字 后文" * 20, {"关键字"}, 16)
+        self.assertIn("关键字", excerpt)
+        self.assertLessEqual(estimate_tokens(excerpt), 16)
+
+    def test_image_block_token_estimation_strips_base64_and_counts_images(self):
+        base64_payload = "A" * 80000
+        messages_without_images = [{"role": "user", "content": [{"type": "text", "text": "hello"}]}]
+        messages_with_images = [
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "hello"},
+                    {
+                        "type": "image",
+                        "source": {
+                            "type": "base64",
+                            "media_type": "image/png",
+                            "data": base64_payload,
+                        },
+                    },
+                    {
+                        "type": "image",
+                        "source": {"type": "url", "url": "https://example.com/a.png"},
+                    },
+                    {
+                        "type": "image_url",
+                        "image_url": {"url": f"data:image/jpeg;base64,{base64_payload}"},
+                    },
+                ],
+            }
+        ]
+        # Tool schemas may contain a property literally named "type" whose value is a dict.
+        tools = [
+            {
+                "name": "reply",
+                "input_schema": {
+                    "type": "object",
+                    "properties": {"type": {"type": "string"}},
+                },
+            }
+        ]
+        sanitized, image_count = strip_embedded_image_data(messages_with_images)
+        self.assertEqual(image_count, 3)
+        self.assertEqual(sanitized[0]["content"][1]["source"]["data"], "")
         self.assertEqual(
-            fitter.excerpt("前文 关键字 后文" * 20, {"关键字"}, 5),
-            "… 关键字",
+            sanitized[0]["content"][3]["image_url"]["url"],
+            "data:image/jpeg;base64,",
         )
+        self.assertEqual(_without_embedded_image_data(messages_with_images), sanitized)
+
+        base_tokens = _estimate_context_tokens([], messages_without_images, tools)
+        image_tokens = _estimate_context_tokens([], messages_with_images, tools)
+        self.assertGreaterEqual(
+            image_tokens - base_tokens,
+            3 * IMAGE_BLOCK_TOKEN_ESTIMATE,
+        )
+        # Base64 payload bytes must not inflate the token estimate.
+        self.assertLess(image_tokens - base_tokens, 3 * IMAGE_BLOCK_TOKEN_ESTIMATE + 200)
 
     def test_tool_result_truncation_preserves_envelope(self):
         value = json.dumps(

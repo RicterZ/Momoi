@@ -1,12 +1,72 @@
 from collections.abc import Mapping
+from typing import Any
 from xml.sax.saxutils import escape, quoteattr
-import math
+import json
+
+NON_ASCII_TOKENS_PER_CHAR = 1.8
+IMAGE_BLOCK_TOKEN_ESTIMATE = 1600
 
 
 class TextSizer:
     def estimate(self, text: str) -> int:
         ascii_chars = len(text.encode("ascii", errors="ignore"))
-        return max(1, math.ceil((len(text) - ascii_chars) + ascii_chars / 4))
+        non_ascii_chars = len(text) - ascii_chars
+        # Exact ceiling of (non_ascii_chars * 1.8 + ascii_chars / 4) without float drift.
+        return max(1, (non_ascii_chars * 36 + ascii_chars * 5 + 19) // 20)
+
+
+def strip_embedded_image_data(
+    value: Any, *, _in_image_block: bool = False
+) -> tuple[Any, int]:
+    """Remove transport-only image bytes and count image blocks for token estimates."""
+    if isinstance(value, list):
+        sanitized_list = []
+        image_count = 0
+        for item in value:
+            cleaned, count = strip_embedded_image_data(
+                item, _in_image_block=_in_image_block
+            )
+            sanitized_list.append(cleaned)
+            image_count += count
+        return sanitized_list, image_count
+    if not isinstance(value, dict):
+        return value, 0
+
+    block_type = value.get("type")
+    is_image_block = isinstance(block_type, str) and (
+        (block_type == "image" and ("source" in value or "data" in value))
+        or (block_type in {"image_url", "input_image"} and "image_url" in value)
+    )
+    embedded_source = block_type == "base64" and isinstance(
+        value.get("data"), str
+    )
+    child_in_image = _in_image_block or is_image_block
+    image_count = 1 if (is_image_block and not _in_image_block) else 0
+    if embedded_source and not child_in_image:
+        image_count += 1
+
+    sanitized: dict[Any, Any] = {}
+    for key, item in value.items():
+        if isinstance(key, str) and key.startswith("_"):
+            continue
+        if embedded_source and key == "data":
+            sanitized[key] = ""
+        elif (
+            key in {"url", "file", "image_url"}
+            and isinstance(item, str)
+            and item.startswith("data:image/")
+            and ";base64," in item[:100]
+        ):
+            sanitized[key] = item.split(";base64,", 1)[0] + ";base64,"
+            if not child_in_image:
+                image_count += 1
+        else:
+            cleaned, count = strip_embedded_image_data(
+                item, _in_image_block=child_in_image
+            )
+            sanitized[key] = cleaned
+            image_count += count
+    return sanitized, image_count
 
 
 class MemoryTextFitter:
@@ -83,6 +143,14 @@ MEMORY_TEXT_FITTER = MemoryTextFitter(TEXT_SIZER)
 
 def estimate_tokens(text: str) -> int:
     return TEXT_SIZER.estimate(text)
+
+
+def estimate_structured_tokens(value: Any) -> int:
+    sanitized, image_count = strip_embedded_image_data(value)
+    text_tokens = estimate_tokens(
+        json.dumps(sanitized, ensure_ascii=False, default=str)
+    )
+    return text_tokens + image_count * IMAGE_BLOCK_TOKEN_ESTIMATE
 
 def truncate_tokens(text: str, token_budget: int) -> str:
     return MEMORY_TEXT_FITTER.truncate(text, token_budget)

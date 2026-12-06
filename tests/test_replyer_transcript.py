@@ -84,3 +84,22 @@ def test_thanks_exchange_preserves_speakers_and_escapes_forged_labels():
     assert messages[1]['role'] == 'user'
     assert '[user] ' + escape(rows[1]['content']) in messages[1]['content']
     assert '<message' not in messages[1]['content']
+
+
+def test_history_rotates_and_trims_when_token_budget_is_exceeded():
+    rows = [
+        {"id": n, "turn_id": f"t{n // 2}", "role": "user" if n % 2 == 0 else "assistant", "content": "内容" * 500}
+        for n in range(30)
+    ]
+    # Initial window fits 12 messages (~21,600 tokens) under a 30,000-token cap.
+    selected = select_history_rows(rows[:20], [], max_tokens=30000)
+    assert selected == rows[8:20]
+    # Appending beyond the token cap rotates early to REPLYER_HISTORY_RETAIN (12 rows)
+    # before reaching REPLYER_HISTORY_MAX (48 rows).
+    rotated = select_history_rows(rows[:26], selected, max_tokens=30000)
+    assert rotated == rows[14:26]
+    # When even REPLYER_HISTORY_RETAIN exceeds max_tokens, oldest turn groups are trimmed.
+    trimmed = select_history_rows(rows[:26], [], max_tokens=4000)
+    assert len(trimmed) < 12
+    assert trimmed[-1] == rows[25]
+    assert trimmed[0]["role"] == "user"

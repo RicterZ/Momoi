@@ -1,10 +1,13 @@
-import json
 import logging
 import time
 from typing import Any
 
 from ...observability.events import TRACE, log_event
-from ...memory.text import estimate_tokens
+from ...memory.text import (
+    IMAGE_BLOCK_TOKEN_ESTIMATE,
+    estimate_structured_tokens,
+    strip_embedded_image_data,
+)
 from ..context.presentation import recent_episode_lines
 from ..turn_support import (
     TurnBudgetExceeded,
@@ -19,37 +22,14 @@ MAX_TOOL_RESULT_TRUNCATION_ATTEMPTS = 16
 
 def _without_embedded_image_data(value: Any) -> Any:
     """Remove transport-only image bytes from context token estimates."""
-    if isinstance(value, list):
-        return [_without_embedded_image_data(item) for item in value]
-    if not isinstance(value, dict):
-        return value
-
-    embedded_source = value.get("type") == "base64" and isinstance(
-        value.get("data"), str
-    )
-    sanitized: dict[Any, Any] = {}
-    for key, item in value.items():
-        if isinstance(key, str) and key.startswith("_"):
-            continue
-        if embedded_source and key == "data":
-            sanitized[key] = ""
-        elif (
-            key in {"url", "file"}
-            and isinstance(item, str)
-            and item.startswith("data:image/")
-            and ";base64," in item[:100]
-        ):
-            sanitized[key] = item.split(";base64,", 1)[0] + ";base64,"
-        else:
-            sanitized[key] = _without_embedded_image_data(item)
+    sanitized, _ = strip_embedded_image_data(value)
     return sanitized
 
 
 def _estimate_context_tokens(system: object, messages: object, tools: object) -> int:
-    value = _without_embedded_image_data(
+    return estimate_structured_tokens(
         {"system": system, "messages": messages, "tools": tools}
     )
-    return estimate_tokens(json.dumps(value, ensure_ascii=False, default=str))
 
 
 def context_compaction_tokens(config: Any) -> int:

@@ -14,14 +14,44 @@ REPLYER_HISTORY_SCHEMA = """CREATE TABLE IF NOT EXISTS replyer_history_windows (
 )"""
 
 
-def select_history_rows(rows, previous):
-    """Preserve the existing prefix until the high-water mark is reached."""
-    rows = [dict(row) for row in rows if str(row.get("content") or "").strip()]
+def _history_rows_tokens(rows):
+    return sum(estimate_tokens(str(row.get("content") or "")) for row in rows)
+
+
+def _retain_recent_history_rows(rows):
     start = max(0, len(rows) - REPLYER_HISTORY_RETAIN)
     # Rotate at a turn boundary so native assistant bubbles keep their user input.
     while start > 0 and rows[start].get("turn_id") and rows[start - 1].get("turn_id") == rows[start]["turn_id"]:
         start -= 1
-    recent = rows[start:]
+    return rows[start:]
+
+
+def _drop_oldest_history_unit(rows):
+    if not rows:
+        return []
+    first_turn = rows[0].get("turn_id")
+    if first_turn:
+        end = 1
+        while end < len(rows) and rows[end].get("turn_id") == first_turn:
+            end += 1
+        if end < len(rows):
+            return rows[end:]
+    return rows[1:]
+
+
+def _trim_history_rows_to_budget(rows, max_tokens):
+    if max_tokens is None or max_tokens <= 0 or _history_rows_tokens(rows) <= max_tokens:
+        return rows
+    trimmed = list(rows)
+    while len(trimmed) > 1 and _history_rows_tokens(trimmed) > max_tokens:
+        trimmed = _drop_oldest_history_unit(trimmed)
+    return trimmed
+
+
+def select_history_rows(rows, previous, *, max_tokens: int | None = None):
+    """Preserve the existing prefix until the high-water mark is reached."""
+    rows = [dict(row) for row in rows if str(row.get("content") or "").strip()]
+    recent = _trim_history_rows_to_budget(_retain_recent_history_rows(rows), max_tokens)
     if not previous:
         return recent
     current = {row["id"]: row for row in rows}
@@ -38,6 +68,8 @@ def select_history_rows(rows, previous):
         return recent
     selected = [*previous, *(row for row in rows if row["id"] > latest)]
     if len(selected) >= REPLYER_HISTORY_MAX:
+        return recent
+    if max_tokens is not None and max_tokens > 0 and _history_rows_tokens(selected) > max_tokens:
         return recent
     return selected
 
@@ -143,7 +175,7 @@ class ReplyerHistoryStore:
         ).fetchall()
         return {row["id"]: row["dedupe_key"] for row in rows}
 
-    def replyer_history_rows(self, channel: str):
+    def replyer_history_rows(self, channel: str, *, max_tokens: int | None = None):
         with transaction(self._db):
             stored = self._db.execute(
                 "SELECT rows_json FROM replyer_history_windows WHERE channel=?", (channel,)
@@ -156,7 +188,7 @@ class ReplyerHistoryStore:
             reset_at = self.replyer_reset_at(channel)
             rows = [row for row in self.replyer_dialogue_rows(channel)
                     if row["id"] > floor and row["created_at"] > reset_at]
-            selected = select_history_rows(rows, previous)
+            selected = select_history_rows(rows, previous, max_tokens=max_tokens)
             if selected != previous or stored is None:
                 self._db.execute(
                     "INSERT INTO replyer_history_windows(channel, rows_json) VALUES (?, ?) "
