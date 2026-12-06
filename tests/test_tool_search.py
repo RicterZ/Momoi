@@ -34,7 +34,7 @@ def test_search_returns_candidates_without_loading_and_enable_is_exact_atomic():
     assert tools == [{'name': 'end_turn'}]
     assert enable([read['name'], write['name'], read['name']])['newly_loaded_tools'] == [read['name'], write['name']]
     assert enable([read['name']])['newly_loaded_tools'] == []
-    assert [tool['name'] for tool in tools] == [read['name'], write['name'], 'end_turn']
+    assert [tool['name'] for tool in tools] == ['end_turn', read['name'], write['name']]
     for names in [[], '', [None], [''], ['x'] * 21]:
         assert enable(names)['error'] == 'invalid_tool_enable'
 

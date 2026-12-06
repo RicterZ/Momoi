@@ -12,6 +12,7 @@ from ...llm.transport import openai_url
 from ...observability.events import log_event
 from ...observability.values import safe_preview
 from ...models import ProviderResponse, ToolCall
+from ..request_context import requested_prompt_cache_key
 from .protocol_base import ProtocolProvider
 
 logger = logging.getLogger(__name__)
@@ -189,6 +190,9 @@ class OpenAIProvider(ProtocolProvider):
         }
         host = urlsplit(config.base_url).hostname or ""
         model = config.model.lower()
+        cache_key = requested_prompt_cache_key()
+        if cache_key and not is_gemini(config.base_url, config.model):
+            payload["prompt_cache_key"] = cache_key
         if is_gemini(config.base_url, config.model):
             # Gemini's OpenAI layer rejects unknown fields such as `thinking`
             # and accepts only none/minimal/low/medium/high.

@@ -113,7 +113,10 @@ USER_CONTEXT_SECTION_ORDER = (
     "current_messages",
 )
 
-def pack_user_context(*items: tuple[str, str]) -> str:
+def pack_user_context(
+    *items: tuple[str, str],
+    empty_sections: frozenset[str] | set[str] = frozenset(),
+) -> str:
     """Render user context sections in prefix-cache order, skipping empties."""
     unknown = [name for name, _ in items if name not in USER_CONTEXT_SECTION_ORDER]
     if unknown:
@@ -126,13 +129,22 @@ def pack_user_context(*items: tuple[str, str]) -> str:
         "recent_episodes", "self_state", "episode_directory",
         "current_state", "due_goal", "scoped_memories", "triggered_memories", "triggered_episodes",
     }
-    return "\n\n".join(
-        by_name[name].strip() if name == "followup" else
-        f"<{name}>\n{by_name[name].strip()}\n</{name}>"
-        if name in structured else sections((name, by_name[name]))
-        for name in USER_CONTEXT_SECTION_ORDER
-        if name in by_name and by_name[name].strip()
-    )
+    rendered: list[str] = []
+    for name in USER_CONTEXT_SECTION_ORDER:
+        if name not in by_name:
+            continue
+        value = by_name[name].strip()
+        if not value:
+            if name in empty_sections:
+                rendered.append(f"<{name} />")
+            continue
+        if name == "followup":
+            rendered.append(value)
+        elif name in structured:
+            rendered.append(f"<{name}>\n{value}\n</{name}>")
+        else:
+            rendered.append(sections((name, by_name[name])))
+    return "\n\n".join(rendered)
 
 
 CACHE_CONTROL_EPHEMERAL: dict[str, str] = {"type": "ephemeral"}

@@ -81,16 +81,13 @@ def due_goal_lines(
     for tag, field in (
         ("title", "title"),
         ("success_criteria", "success_criteria"),
-    ):
-        SubElement(record, tag).text = str(goal.get(field) or "")
-
-    for tag, field in (
         ("next_action", "next_action"),
         ("waiting_for", "waiting_for"),
         ("result", "latest_result"),
     ):
-        if goal.get(field) not in (None, ""):
-            SubElement(record, tag).text = str(goal[field])
+        value = goal.get(field)
+        if value is not None and str(value).strip():
+            SubElement(record, tag).text = str(value)
 
     schedule = goal.get("schedule")
     if isinstance(schedule, Mapping):
@@ -99,18 +96,23 @@ def due_goal_lines(
             if schedule.get("kind") not in (None, "")
             else {}
         )
-        schedule_node = SubElement(
-            record,
-            "schedule",
-            schedule_attributes,
+        times = (
+            [str(value) for value in schedule.get("times") or () if str(value)]
+            if schedule.get("kind") == "daily"
+            and isinstance(schedule.get("times"), Sequence)
+            and not isinstance(schedule.get("times"), (str, bytes))
+            else []
         )
-        if schedule.get("kind") == "daily":
-            times = schedule.get("times")
-            if isinstance(times, Sequence) and not isinstance(times, (str, bytes)):
-                for value in times:
-                    SubElement(schedule_node, "time").text = str(value)
-        elif schedule.get("every_seconds") is not None:
-            schedule_node.set("every_seconds", str(schedule["every_seconds"]))
+        if schedule.get("kind") != "daily" and schedule.get("every_seconds") is not None:
+            schedule_attributes["every_seconds"] = str(schedule["every_seconds"])
+        if schedule_attributes or times:
+            schedule_node = SubElement(
+                record,
+                "schedule",
+                schedule_attributes,
+            )
+            for value in times:
+                SubElement(schedule_node, "time").text = value
     xml = tostring(record, encoding="unicode")
     if owner_idle_gap:
         gap_node = Element("owner_idle_gap")

@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo
 
 from .context_window import _estimate_context_tokens
 from .replyer import ReplyerBase, prompt_text, response_text
-from ...integrations.request_context import model_request
+from ...integrations.request_context import model_request, prompt_cache_key_for_stage
 from ...observability.context import log_context, new_trace_id
 from ...memory.text import estimate_tokens
 from ..context.presentation import heartbeat_self_state_lines
@@ -93,7 +93,8 @@ class PhoneReplyer(ReplyerBase):
         system = [{"type": "text", "text": system_text, "cache_control": {"type": "ephemeral"}}] if system_text else []
         messages = self.messages(events, turn_id, operation_result=operation_result, notice=notice)
         with log_context(stage="phone_replyer", turn_id=turn_id, channel="qq_call", call_id=new_trace_id()), model_request(
-            thinking_effort=self.config.thinking_stages.get("phone_replyer", "off")
+            thinking_effort=self.config.thinking_stages.get("phone_replyer", "off"),
+            prompt_cache_key=prompt_cache_key_for_stage("phone_replyer"),
         ):
             if on_paragraph is None or not callable(getattr(self.provider, "stream", None)):
                 response = await self.provider.complete(system, messages, [])

@@ -1,7 +1,7 @@
 """Bounded protocol repair for semantic selection; data validation stays strict."""
 import asyncio
 
-from ..integrations.request_context import model_request
+from ..integrations.request_context import model_request, prompt_cache_key_for_stage
 from ..observability.context import log_context, new_trace_id
 
 
@@ -19,7 +19,10 @@ async def select_structured(provider, system, messages, spec, parse, *, timeout,
             with log_context(
                 stage=stage,
                 call_id=new_trace_id(),
-            ), model_request(thinking_effort=thinking_effort):
+            ), model_request(
+                thinking_effort=thinking_effort,
+                prompt_cache_key=prompt_cache_key_for_stage(stage),
+            ):
                 response = await provider.complete(
                     system, conversation, [spec], required_tool=spec["name"],
                 )

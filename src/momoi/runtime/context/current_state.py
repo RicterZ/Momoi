@@ -58,8 +58,10 @@ def pack_current_turn_context(
             f"limit={quoteattr(str(MAX_SLOTS))}>Approaching the slot limit: "
             "tighten, merge, or delete weak slots before adding new ones.</capacity>"
         )
-    packed = pack_user_context(("current_state", "\n".join(slots)), *items)
-    # Mid-Turn owner updates must explicitly invalidate a prior nonempty snapshot.
-    if include_empty and not slots:
-        return "<current_state />\n\n" + packed
-    return packed
+    # Mid-Turn owner updates must explicitly invalidate a prior nonempty snapshot,
+    # while keeping current_state in USER_CONTEXT_SECTION_ORDER.
+    return pack_user_context(
+        ("current_state", "\n".join(slots)),
+        *items,
+        empty_sections=frozenset({"current_state"}) if include_empty else frozenset(),
+    )

@@ -1454,3 +1454,67 @@ def test_goal_directory_stays_identical_when_execution_reorders_goals():
     after = _goal_directory_lines([goals[1] | {"updated_at": 3}, goals[0]])
     assert before == after
     assert before.index('id="goal-a"') < before.index('id="goal-b"')
+
+
+def test_assemble_main_context_can_skip_episode_xml_rendering(tmp_path):
+    store = Store(tmp_path / "skip_xml.sqlite3", tmp_path)
+    try:
+        store.create_episode("旅行计划", episode_id="ep-trip")
+        with store._db:
+            store._db.execute(
+                "UPDATE conversation_episodes SET narrative_summary=? WHERE id=?",
+                ("讨论周末去海边旅行", "ep-trip"),
+            )
+        retrieval = {"episodes": [{"episode_id": "ep-trip", "is_new": False}]}
+        with_xml = assemble_main_context(store, retrieval, 1000)
+        without_xml = assemble_main_context(store, retrieval, 1000, include_episode_xml=False)
+        assert "<episode " in with_xml["episodes"]
+        assert without_xml["episodes"] == ""
+        assert [item["id"] for item in without_xml["episode_records"]] == ["ep-trip"]
+    finally:
+        store.close()
+
+
+def test_empty_xml_tags_are_omitted():
+    from zoneinfo import ZoneInfo
+    from momoi.runtime.context.presentation import due_goal_lines
+    from momoi.runtime.context.rendering import _episode_match_lines
+    from momoi.runtime.context.service import ContextService
+    from momoi.runtime.transcript.records import render_review
+
+    assert _episode_match_lines({"matches": []}, 500, set()) == []
+    assert _episode_match_lines(
+        {"matches": [{"id": 1, "content": "ignored"}]}, 500, {1}
+    ) == []
+
+    goal_xml = due_goal_lines(
+        {
+            "id": "goal-1",
+            "status": "active",
+            "title": "",
+            "success_criteria": "   ",
+            "next_action": "",
+            "waiting_for": None,
+            "latest_result": "",
+            "schedule": {},
+        },
+        scheduled_review_at="2026-12-06T12:00:00+08:00",
+    )
+    assert goal_xml == '<goal id="goal-1" status="active" review_at="2026-12-06T12:00:00+08:00" />'
+
+    review_xml = render_review(
+        "plan_step",
+        json.dumps({"plan_id": "p1", "step_id": "s1", "status": "done", "result": "", "output_refs": []}),
+        1,
+        1700000000.0,
+        ZoneInfo("UTC"),
+    )
+    assert "<result" not in review_xml
+    assert "<outputs" not in review_xml
+    assert "<plan_status" not in review_xml
+
+    extracted = ContextService._episode_ids_from_message({
+        "role": "user",
+        "content": [{"type": "text", "text": '<recent_episodes>\n<episode id="ep-1"><title>T</title></episode>\n<episode id="ep-2"><title>U</title></episode>\n</recent_episodes>'}],
+    })
+    assert extracted == {"ep-1", "ep-2"}

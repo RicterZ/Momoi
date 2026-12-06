@@ -6,7 +6,7 @@ from typing import Any
 
 from ...observability.context import log_context, new_trace_id
 from ...models import ProviderResponse, TurnDraft
-from ...integrations.request_context import model_request
+from ...integrations.request_context import model_request, prompt_cache_key_for_stage
 from ...memory.text import estimate_tokens
 from ..turn_support import place_moving_cache_breakpoint
 from .context_window import ContextWindow
@@ -82,7 +82,10 @@ class ModelRoundRunner:
             round=round_number,
             channel=channel,
             goal_id=goal_id,
-        ), model_request(thinking_effort=self.thinking_stages.get(stage, "low" if stage in {"weekly_reflection", "worker_review", "memory_verification"} else None)):
+        ), model_request(
+            thinking_effort=self.thinking_stages.get(stage, "low" if stage in {"weekly_reflection", "worker_review", "memory_verification"} else None),
+            prompt_cache_key=prompt_cache_key_for_stage(stage),
+        ):
             if not preserve_transcript:
                 history_messages = self.context_window.fit(
                     request_system,

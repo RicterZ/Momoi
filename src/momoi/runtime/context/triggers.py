@@ -77,11 +77,16 @@ def _episode_element(parent, record, tag="episode"):
         _episode_element(item, child, "supplement")
 
 
-def triggered_episode_context(store, events, *, wrapped=True):
+def triggered_episode_context(store, events, *, wrapped=True, exclude=(), seen=None):
     texts = [event.text for event in events if not event.delivery_context.get("channel_notice")]
-    records = triggered_episode_records(store, "\n\n".join(texts))
+    excluded = set(exclude)
+    if seen is not None:
+        excluded.update(seen)
+    records = triggered_episode_records(store, "\n\n".join(texts), exclude=excluded)
     if not records:
         return ""
+    if seen is not None:
+        seen.update(record["id"] for record in _flatten(records))
     node = Element("triggered_episodes")
     for record in records:
         _episode_element(node, record)

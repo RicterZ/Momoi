@@ -129,6 +129,18 @@ def test_empty_current_state_omits_section_and_reading_never_renews_ttl(daemon):
         == "<self_state>\n<time />\n</self_state>"
     )
     assert daemon.store.current_state.snapshot().revision == 1
+    ordered = pack_current_turn_context(
+        daemon.store,
+        "goal",
+        ("due_goal", '<goal id="g1" />'),
+        ("self_state", "<time />"),
+        include_empty=True,
+    )
+    assert ordered == (
+        "<due_goal>\n<goal id=\"g1\" />\n</due_goal>\n\n"
+        "<current_state />\n\n"
+        "<self_state>\n<time />\n</self_state>"
+    )
 
 
 def test_private_processing_cannot_use_live_state_context(daemon):

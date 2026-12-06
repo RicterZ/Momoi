@@ -62,14 +62,19 @@ def render_review(
             record = {"result": text}
         root = Element("plan_step", id=f"P{identifier}", completed_at=timestamp)
         for key in ("plan_id", "step_id", "status"):
-            if key in record:
+            if record.get(key) not in (None, ""):
                 root.set(key, str(record[key]))
-        SubElement(root, "result").text = str(record.get("result", ""))
-        outputs = SubElement(root, "outputs")
-        for ref in record.get("output_refs", []):
-            SubElement(outputs, "output", ref=str(ref))
-        if "plan_status" in record:
-            SubElement(root, "plan_status").text = str(record["plan_status"])
+        result_text = str(record.get("result") or "")
+        if result_text:
+            SubElement(root, "result").text = result_text
+        output_refs = [ref for ref in (record.get("output_refs") or []) if ref not in (None, "")]
+        if output_refs:
+            outputs = SubElement(root, "outputs")
+            for ref in output_refs:
+                SubElement(outputs, "output", ref=str(ref))
+        plan_status = record.get("plan_status")
+        if plan_status not in (None, ""):
+            SubElement(root, "plan_status").text = str(plan_status)
         return tostring(root, encoding="unicode")
     prefix = {"goal": "G", "heartbeat": "H", "plan_step": "P", "worker_report": "W"}[kind]
     return (

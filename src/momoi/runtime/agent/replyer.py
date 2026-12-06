@@ -7,7 +7,7 @@ import json
 from xml.sax.saxutils import escape
 
 from ...channel import strip_media_annotations
-from ...integrations.request_context import model_request
+from ...integrations.request_context import model_request, prompt_cache_key_for_stage
 from ...observability.context import log_context, new_trace_id, current_log_context
 from ...memory.text import estimate_tokens
 from ...storage.conversation.replyer import (
@@ -306,7 +306,10 @@ class Replyer(ReplyerBase):
         owner_revision = getattr(self.store, "owner_channel_revision", lambda _: None)(request.delivery_channel.name)
         with log_context(parent_call_id=parent_call_id, stage="replyer", turn_id=request.turn_id, call_id=new_trace_id(),
                          round=request.round_number, channel=request.delivery_channel.name,
-                         tool_call_id=call.id), model_request(thinking_effort=self.config.thinking_stages.get("replyer") or "low"):
+                         tool_call_id=call.id), model_request(
+                             thinking_effort=self.config.thinking_stages.get("replyer") or "low",
+                             prompt_cache_key=prompt_cache_key_for_stage("replyer"),
+                         ):
             for _ in range(4):
                 place_moving_cache_breakpoint(messages, start_index=target_start)
                 with log_context(call_id=new_trace_id()):

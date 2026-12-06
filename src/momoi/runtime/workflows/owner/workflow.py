@@ -79,7 +79,9 @@ class OwnerWorkflow:
         runtime_text = (
             (f"<affinity>{self.store.self_state()['affinity']}/100</affinity>\n\n" if self.config.affinity_enabled else "")
             + (f"<triggered_memories>\n{triggered}\n</triggered_memories>\n\n" if triggered else "")
-            + triggered_episode_context(self.store, updates)
+            + triggered_episode_context(
+                self.store, updates, seen=draft.triggered_episode_ids if draft is not None else None
+            )
         ).strip()
         content = [{"type": "text", "text": "[用户中途插话]\n"}, *_owner_content_blocks(
             updates, channel.content_blocks, self.store.timezone, runtime_text
@@ -177,7 +179,11 @@ class OwnerWorkflow:
     def _phone_planner_context(self, batch, turn_id, channel, carryover=""):
         shared = self.shared_turn_context(turn_id)
         memories = shared["memories"]
-        draft = TurnDraft(memory_context=memories, memory_conversation=shared["history"])
+        draft = TurnDraft(
+            memory_context=memories,
+            memory_conversation=shared["history"],
+            triggered_episode_ids=set(shared.get("episode_ids") or ()),
+        )
         runtime_text = pack_current_turn_context(
             self.store, "owner",
             ("workflow_contract", self._owner_system_prompt()),
@@ -198,9 +204,11 @@ class OwnerWorkflow:
              "本轮必须先实际调用过其他工具，才允许提交非空 result；"
              "没有调用工具时，即使无法执行请求也必须 result 留空。"
              "纯聊天、用户意图复述、语气建议和道歉都不是执行结果，不得提交。"),
-            ("triggered_episodes", triggered_episode_context(self.store, batch, wrapped=False)),
+            ("triggered_episodes", triggered_episode_context(
+                self.store, batch, wrapped=False, seen=draft.triggered_episode_ids
+            )),
             ("triggered_memories", triggered_memory_context(
-                self.memory, batch, memories, on_injected=self._record_trigger_injections, draft=draft)),
+                self.memory, batch, memories, only_new=True, on_injected=self._record_trigger_injections, draft=draft)),
         )
         content = _owner_content_blocks(batch, channel.content_blocks, self.store.timezone, runtime_text)
         content[-1]["cache_control"] = {"type": "ephemeral"}
@@ -421,15 +429,23 @@ class OwnerWorkflow:
         transcript_messages = shared["history"]
         system = self._system(planner=True)
         injected_memories = shared["memories"]
-        draft = TurnDraft(memory_context=injected_memories, memory_conversation=transcript_messages)
+        draft = TurnDraft(
+            memory_context=injected_memories,
+            memory_conversation=transcript_messages,
+            triggered_episode_ids=set(shared.get("episode_ids") or ()),
+        )
         runtime_text = pack_current_turn_context(
             self.store, "owner",
             ("workflow_contract", self._owner_system_prompt()),
             self.self_state_section(),
             ("runtime_directives", "\n\n".join(directives)),
             ("reply_rhythm", reply_rhythm_hint(self.store, channel.name)),
-            ("triggered_episodes", triggered_episode_context(self.store, batch, wrapped=False)),
-            ("triggered_memories", triggered_memory_context(self.memory, batch, injected_memories, on_injected=self._record_trigger_injections, draft=draft)),
+            ("triggered_episodes", triggered_episode_context(
+                self.store, batch, wrapped=False, seen=draft.triggered_episode_ids
+            )),
+            ("triggered_memories", triggered_memory_context(
+                self.memory, batch, injected_memories, only_new=True, on_injected=self._record_trigger_injections, draft=draft
+            )),
         )
         current_content = _owner_content_blocks(
             batch, channel.content_blocks, self.store.timezone, runtime_text

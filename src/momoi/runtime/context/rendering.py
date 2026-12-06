@@ -99,7 +99,7 @@ def _episode_match_lines(
     ]
     eligible_count = len(matches)
     matches = matches[:3]
-    if token_budget <= 0:
+    if token_budget <= 0 or not matches:
         return []
     per_match = max(1, token_budget // max(1, len(matches)))
     total = int(selected.get("matched_message_count", eligible_count))
@@ -468,6 +468,8 @@ def assemble_main_context(
     store: Store,
     retrieval: dict[str, object],
     summary_token_budget: int,
+    *,
+    include_episode_xml: bool = True,
 ) -> dict[str, object]:
     return {
         "memory_records": [
@@ -477,10 +479,14 @@ def assemble_main_context(
         "reflection_records": [],
         "recall_status": retrieval.get("recall_status") or {"queries": [], "skipped_units": []},
         "episode_records": episode_recall_records(store, retrieval.get("episodes"), summary_token_budget),
-        "episodes": _episode_context(
-            store,
-            retrieval.get("episodes"),
-            summary_token_budget,
+        "episodes": (
+            _episode_context(
+                store,
+                retrieval.get("episodes"),
+                summary_token_budget,
+            )
+            if include_episode_xml
+            else ""
         ),
         "long_term_memories": str(retrieval.get("long_term_memories") or ""),
         "recall_memories": _memory_lines(retrieval.get("recall_memories")),

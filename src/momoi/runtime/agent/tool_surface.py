@@ -159,7 +159,7 @@ class ToolSurface:
             name = str(spec.get("name") or "")
             if not name or name in existing:
                 continue
-            tools.insert(max(0, len(tools) - 1), spec)
+            tools.append(spec)
             existing.add(name)
             added.append(name)
         return added

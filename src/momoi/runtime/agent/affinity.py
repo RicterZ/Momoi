@@ -3,7 +3,7 @@ import asyncio
 import json
 from importlib.resources import files
 
-from ...integrations.request_context import model_request
+from ...integrations.request_context import model_request, prompt_cache_key_for_stage
 from ...memory.text import estimate_tokens
 from ...observability.context import log_context, new_trace_id, current_log_context
 from ...tools.validation import validate_tool_arguments
@@ -68,7 +68,9 @@ async def review_affinity(config, store, provider, call, request):
         parent_call_id = current_log_context().get("call_id", getattr(request, "call_id", ""))
         with log_context(stage="affinity_checker", turn_id=request.turn_id, call_id=new_trace_id(),
                          parent_call_id=parent_call_id, tool_call_id=getattr(call, "id", ""),
-                         round=getattr(request, "round_number", 0), channel=request.delivery_channel.name), model_request():
+                         round=getattr(request, "round_number", 0), channel=request.delivery_channel.name), model_request(
+                             prompt_cache_key=prompt_cache_key_for_stage("affinity_checker"),
+                         ):
             async with asyncio.timeout(60):
                 response = await provider.complete(
                     [{"type": "text", "text": files("momoi").joinpath("prompts/affinity_checker.md").read_text(encoding="utf-8").replace("{{AFFINITY}}", rules)}],

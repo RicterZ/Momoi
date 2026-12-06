@@ -259,3 +259,48 @@ def test_owner_injects_episode_title_in_current_message(daemon):
     assert set(episode.attrib) == {'id', 'status', 'updated_at'}
     assert episode.find('title').text == '老师答应送我礼物'
     assert all('triggered_episodes' not in str(m) for m in messages[:-1])
+
+
+def test_owner_initial_turn_dedupes_prefix_memories_and_episodes(daemon):
+    from unittest.mock import patch
+
+    memory_id = seed(daemon.memory, key='already', text='已在前缀中的记忆', triggers=('触发词',))
+    fresh_memory_id = seed(daemon.memory, key='fresh', text='尚未注入的记忆', triggers=('触发词',))
+    daemon.store.create_episode('前缀已有话题', episode_id='prefix-ep')
+    daemon.store.set_episode_triggers('prefix-ep', ['时之笛'])
+    daemon.store.create_episode('新触发话题', episode_id='fresh-ep')
+    daemon.store.set_episode_triggers('fresh-ep', ['时之笛'])
+
+    original_shared = daemon.shared_turn_context
+
+    def fake_shared(turn_id):
+        result = original_shared(turn_id)
+        result['memories'] = {**result['memories'], memory_id: daemon.memory.snapshots([memory_id])[memory_id]}
+        result['episode_ids'] = set(result.get('episode_ids') or ()) | {'prefix-ep'}
+        return result
+
+    current = IncomingMessage('dedupe-now', 'owner', '触发词 时之笛', time.time(), time.time())
+    daemon.store.add_event(current)
+    captured = {}
+
+    async def capture(system, messages, tools, events, draft, **kwargs):
+        captured.update(messages=messages, draft=draft)
+        raise ContextCaptured()
+
+    daemon._run_tool_loop = capture
+    with patch.object(daemon, 'shared_turn_context', side_effect=fake_shared):
+        with pytest.raises(ContextCaptured):
+            asyncio.run(daemon._complete_batch([current], 'dedupe-turn'))
+
+    latest_text = ''.join(b.get('text', '') for b in captured['messages'][-1]['content'])
+    root = ElementTree.fromstring('<input>' + latest_text + '</input>')
+    memory_ids = [int(node.attrib['id']) for node in root.findall('triggered_memories/memory')]
+    episode_ids = [node.attrib['id'] for node in root.findall('triggered_episodes/episode')]
+    assert memory_ids == [fresh_memory_id]
+    assert episode_ids == ['fresh-ep']
+    assert {'prefix-ep', 'fresh-ep'} <= captured['draft'].triggered_episode_ids
+
+    # Mid-turn owner update must not re-inject episodes already injected in the same turn.
+    followup = IncomingMessage('dedupe-later', 'owner', '时之笛', time.time(), time.time())
+    update_msg = daemon._owner_update_message([followup], daemon.channel, {}, draft=captured['draft'])
+    assert 'triggered_episodes' not in str(update_msg)

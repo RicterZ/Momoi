@@ -422,6 +422,8 @@ def test_brave_web_search_is_visible_without_enabling_other_group_tools():
     added = surface.append_visible(tools, surface.mcp_server_groups()["brave-search"])
     assert added == [local["name"]]
     assert sum(spec["name"] == web["name"] for spec in tools) == 1
+    assert [spec["name"] for spec in tools[:-1]] == names
+    assert tools[-1]["name"] == local["name"]
 
     mcp.tool_specs = []
     assert web["name"] not in {spec["name"] for spec in surface.worker_specs()}

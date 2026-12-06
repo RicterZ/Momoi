@@ -3,6 +3,7 @@ import copy
 import json
 from typing import Any
 
+from ..request_context import requested_prompt_cache_key
 from .protocol_base import ProtocolProvider
 from .openai import openai_messages, _text
 from ...models import ProviderResponse, ToolCall
@@ -112,6 +113,9 @@ class OpenAIResponsesProvider(ProtocolProvider):
             payload["temperature"] = config.temperature
         # DeepSeek ignores include; OpenAI uses it for stateless reasoning replay.
         payload["include"] = ["reasoning.encrypted_content"]
+        cache_key = requested_prompt_cache_key()
+        if cache_key:
+            payload["prompt_cache_key"] = cache_key
         if tools:
             payload["tools"] = [{"type": "function", "name": tool["name"],
                                  "description": tool.get("description", ""),

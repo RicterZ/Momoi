@@ -9,8 +9,14 @@ from aiohttp.test_utils import TestServer
 from momoi.config.runtime_fields import THINKING_STAGES
 from momoi.integrations.adapters.anthropic import AnthropicProvider
 from momoi.integrations.adapters.openai import OpenAIProvider
+from momoi.integrations.adapters.openai_responses import OpenAIResponsesProvider
 from momoi.integrations.models import LLMConfig, ThinkingConfig
-from momoi.integrations.request_context import model_request, requested_thinking_effort
+from momoi.integrations.request_context import (
+    model_request,
+    prompt_cache_key_for_stage,
+    requested_prompt_cache_key,
+    requested_thinking_effort,
+)
 from momoi.models import ProviderResponse
 from momoi.runtime.agent.harness import TURN_HARNESS_SPECS
 from momoi.runtime.agent.model_round import ModelRoundRunner
@@ -167,3 +173,61 @@ class ModelRequestTest(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(error):
                 await self.run_round(runner, "episode_anneal", complete)
             self.assertEqual(requested_thinking_effort("high"), "high")
+
+    async def test_prompt_cache_key_routes_by_role_and_skips_gemini(self):
+        for planner_stage in ("owner", "heartbeat", "webhook", "subagent_report", "goal"):
+            self.assertEqual(prompt_cache_key_for_stage(planner_stage), "momoi:planner")
+        self.assertEqual(prompt_cache_key_for_stage("subagent"), "momoi:worker")
+        self.assertEqual(prompt_cache_key_for_stage("replyer"), "momoi:replyer")
+        self.assertEqual(prompt_cache_key_for_stage("phone_replyer"), "momoi:phone_replyer")
+        self.assertEqual(prompt_cache_key_for_stage("reflection"), "momoi:reflection")
+        self.assertIsNone(prompt_cache_key_for_stage(None))
+
+        payloads = []
+
+        async def handler(request):
+            payloads.append((request.path, await request.json()))
+            if request.path.endswith("/responses"):
+                return web.json_response({"status": "completed", "output": [{"type": "message", "content": [{"type": "output_text", "text": "OK"}]}]})
+            return web.json_response({"choices": [{"message": {"content": "OK"}}]})
+
+        app = web.Application()
+        app.router.add_post("/v1/chat/completions", handler)
+        app.router.add_post("/v1/responses", handler)
+        app.router.add_post("/v1beta/openai/chat/completions", handler)
+        async with TestServer(app) as server:
+            runner = self.runner({})
+            openai_cfg = LLMConfig(
+                base_url=str(server.make_url("/v1")), api_key="test", model="gpt-5",
+                max_tokens=100, temperature=0.6, timeout_seconds=2, max_retries=0,
+            )
+            async with OpenAIProvider(openai_cfg) as provider:
+                async def complete(system, messages, tools, required, selected):
+                    return await provider.complete(system, messages, tools, require_tool=required, required_tool=selected)
+
+                await self.run_round(runner, "owner", complete)
+                self.assertEqual(payloads[-1][1].get("prompt_cache_key"), "momoi:planner")
+                await self.run_round(runner, "heartbeat", complete)
+                self.assertEqual(payloads[-1][1].get("prompt_cache_key"), "momoi:planner")
+                await self.run_round(runner, "subagent", complete)
+                self.assertEqual(payloads[-1][1].get("prompt_cache_key"), "momoi:worker")
+                await provider.complete("", [{"role": "user", "content": "Unscoped"}])
+                self.assertNotIn("prompt_cache_key", payloads[-1][1])
+
+            async with OpenAIResponsesProvider(openai_cfg) as provider:
+                with model_request(prompt_cache_key=prompt_cache_key_for_stage("replyer")):
+                    self.assertEqual(requested_prompt_cache_key(), "momoi:replyer")
+                    await provider.complete("sys", [{"role": "user", "content": "Hi"}])
+                self.assertEqual(payloads[-1][1].get("prompt_cache_key"), "momoi:replyer")
+                self.assertIsNone(requested_prompt_cache_key())
+                await provider.complete("sys", [{"role": "user", "content": "Unscoped"}])
+                self.assertNotIn("prompt_cache_key", payloads[-1][1])
+
+            gemini_cfg = LLMConfig(
+                base_url=str(server.make_url("/v1beta/openai")), api_key="test", model="gemini-2.5-flash",
+                max_tokens=100, temperature=0.6, timeout_seconds=2, max_retries=0,
+            )
+            async with OpenAIProvider(gemini_cfg) as provider:
+                with model_request(prompt_cache_key="momoi:planner"):
+                    await provider.complete("", [{"role": "user", "content": "Hi"}])
+                self.assertNotIn("prompt_cache_key", payloads[-1][1])

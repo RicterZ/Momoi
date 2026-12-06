@@ -1,6 +1,7 @@
 import copy
 import time
 from datetime import datetime
+from xml.etree import ElementTree
 
 from ...models import IncomingMessage
 from ...memory import Memory, MemoryRecallQuery
@@ -256,11 +257,40 @@ class ContextService:
             },
             "goals": goals,
         }
+        episode_message = self.episode_context_message(ids, before_timestamp=cutoff)
         return {
             "rows": rows, "transcript": transcript, "history": history,
             "memories": memories,
-            "messages": [prefix, self.episode_context_message(ids, before_timestamp=cutoff), *history],
+            "episode_ids": self._episode_ids_from_message(episode_message),
+            "messages": [prefix, episode_message, *history],
         }
+
+    @staticmethod
+    def _episode_ids_from_message(message: dict[str, object]) -> set[str]:
+        ids: set[str] = set()
+        content = message.get("content")
+        if isinstance(content, str):
+            texts = [content]
+        elif isinstance(content, list):
+            texts = [
+                str(block.get("text") or "")
+                for block in content
+                if isinstance(block, dict) and block.get("type") == "text"
+            ]
+        else:
+            return ids
+        for text in texts:
+            if "<episode" not in text:
+                continue
+            try:
+                root = ElementTree.fromstring(f"<root>{text}</root>")
+            except ElementTree.ParseError:
+                continue
+            for node in root.findall(".//episode"):
+                episode_id = node.attrib.get("id")
+                if episode_id:
+                    ids.add(episode_id)
+        return ids
 
     def _plan_from_submission(
         self,
@@ -469,6 +499,7 @@ class ContextService:
             self.store,
             observation,
             self.config.summary_tokens,
+            include_episode_xml=False,
         )
 
     async def prepare_heartbeat_context(
@@ -553,5 +584,6 @@ class ContextService:
                 self.store,
                 retrieval,
                 self.config.summary_tokens,
+                include_episode_xml=False,
             ),
         }
