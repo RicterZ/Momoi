@@ -11,7 +11,7 @@ from .selection import RecallSelection, TOPIC_CANDIDATE_LIMIT, select_topics
 from ..agent.context_window import context_compaction_tokens
 from ..turn_support import context_data_message, mark_message_cache_breakpoint
 from .presentation import heartbeat_self_state_lines, recent_episode_lines
-from .rendering import assemble_main_context
+from .rendering import _goal_directory_lines, assemble_main_context
 from .retrieval import build_plan_retrieval, recall_episode_window, select_plan_recall_queries
 
 
@@ -206,20 +206,32 @@ class ContextService:
                     if value["activation"] == "always"}
         snapshot = [value for value in memory_state["snapshot"].values()
                     if value["activation"] == "always"]
+        goal_state = self.store.transcript_goal_directory_context(ids, self._visible_goals())
+        catalog = self.store.transcript_memory_catalog_snapshot(self.store.memory_catalog_context)
+        goals = self.goal_directory_context([
+            {"id": identifier, "title": title}
+            for identifier, title in goal_state["snapshot"].items()
+        ])
         # Insert immutable events after their observed historical turn, never
         # inside a native assistant/tool exchange.
-        for event in reversed(memory_state["events"]):
+        delta_events = [
+            ("_memory_change", 0, event) for event in memory_state["events"]
+        ] + [
+            ("_goal_directory_change", 1, event) for event in goal_state["events"]
+        ]
+        delta_events.sort(
+            key=lambda item: (int(item[2].get("seq", 0)), item[1], int(item[2]["revision"]))
+        )
+        for marker, _order, event in reversed(delta_events):
             indexes = [i for i, message in enumerate(history)
                        if event["anchor"] in message.get("_history_turn_ids", ())]
             index = max(indexes) + 1 if indexes else 0
             history.insert(index, {
                 "role": "user", "content": event["content"],
-                "_memory_change": event["revision"], "_context_prefix": True,
+                marker: event["revision"], "_context_prefix": True,
             })
         if history:
             mark_message_cache_breakpoint(history[-1])
-        goals = self.owner_context_baseline()["goal_directory"]
-        catalog = self.store.memory_catalog_context()
         prefix = context_data_message(
             ("long_term_memories", self.store._memory_context(snapshot)),
             ("memory_overrides", "\n".join(memory_state["snapshot_overrides"].values())),
@@ -233,6 +245,7 @@ class ContextService:
             "access_ids": [row["id"] for row in snapshot],
             "catalog": catalog,
             "revision": memory_state["revision"],
+            "goal_revision": goal_state["revision"],
             "turn_ids": ids,
             "overrides": "\n".join(memory_state["overrides"].values()),
             "current": self.store._memory_context(list(memories.values())),
@@ -268,6 +281,14 @@ class ContextService:
             "episode_links": [],
             "uncertainty": [],
         }
+
+    def _visible_goals(self) -> list[dict[str, object]]:
+        return self.store.list_goals()[: self.config.policies.context.max_visible_goals]
+
+    def goal_directory_context(self, goals: list[dict[str, object]] | None = None) -> str:
+        """Render the lightweight directory of visible Goals without running full recall."""
+        rows = self._visible_goals() if goals is None else goals
+        return _goal_directory_lines(rows)
 
     def owner_context_baseline(self) -> dict[str, str]:
         """Assemble the context that holds before any recall decision is made.

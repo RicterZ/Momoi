@@ -6,7 +6,22 @@ from xml.etree import ElementTree
 from xml.sax.saxutils import quoteattr
 
 from ...memory.storage.transactions import transaction
+from ...memory.text import truncate_tokens
 from .presentation import format_memory
+
+
+def _normalize_goal_directory(goals) -> dict[str, str]:
+    if isinstance(goals, dict):
+        return {
+            str(identifier): truncate_tokens(str(title or ""), 80)
+            for identifier, title in goals.items()
+            if identifier
+        }
+    return {
+        str(item["id"]): truncate_tokens(str(item.get("title") or ""), 80)
+        for item in (goals or ())
+        if isinstance(item, dict) and item.get("id")
+    }
 
 
 class TranscriptMemoryStore:
@@ -34,6 +49,103 @@ class TranscriptMemoryStore:
                 (json.dumps(state, ensure_ascii=False),),
             )
             return state["episode_snapshot"]
+
+    def transcript_memory_catalog_snapshot(self, content):
+        """Freeze memory_catalog in user[0]; evaluate factory only on a cache miss."""
+        with transaction(self._db):
+            row = self._db.execute(
+                "SELECT data_json FROM transcript_memory_state WHERE id=1"
+            ).fetchone()
+            if not row:
+                return content() if callable(content) else content
+            state = json.loads(row[0])
+            if "memory_catalog_snapshot" in state:
+                return state["memory_catalog_snapshot"]
+            state["memory_catalog_snapshot"] = content() if callable(content) else content
+            self._db.execute(
+                "UPDATE transcript_memory_state SET data_json=? WHERE id=1",
+                (json.dumps(state, ensure_ascii=False),),
+            )
+            return state["memory_catalog_snapshot"]
+
+    def transcript_goal_directory_context(self, turn_ids, goals):
+        """Freeze goal_directory in user[0] and append deltas until compaction."""
+        current = _normalize_goal_directory(goals)
+        with transaction(self._db):
+            row = self._db.execute(
+                "SELECT data_json FROM transcript_memory_state WHERE id=1"
+            ).fetchone()
+            if not row:
+                return {
+                    "snapshot": current,
+                    "observed": current,
+                    "events": [],
+                    "revision": 0,
+                    "snapshot_revision": 0,
+                }
+            state = json.loads(row[0])
+            dirty = False
+            if "goal_directory_snapshot" not in state:
+                revision = int(state.get("goal_directory_revision", 0))
+                state["goal_directory_snapshot"] = current
+                state["goal_directory_observed"] = current
+                state["goal_directory_events"] = []
+                state["goal_directory_revision"] = revision
+                state["goal_directory_snapshot_revision"] = revision
+                dirty = True
+            else:
+                previous = state.get("goal_directory_observed", {})
+                changes = []
+                for identifier in sorted(previous.keys() | current.keys()):
+                    old_title, new_title = previous.get(identifier), current.get(identifier)
+                    if old_title == new_title:
+                        continue
+                    revision = int(state.get("goal_directory_revision", 0)) + 1
+                    state["goal_directory_revision"] = revision
+                    if new_title is None:
+                        changes.append(
+                            f'<delete id={quoteattr(identifier)} revision="{revision}">'
+                            '此 Goal 已关闭或移出活跃目录，不再作为活跃目标。</delete>'
+                        )
+                    elif old_title is None:
+                        changes.append(
+                            f'<add id={quoteattr(identifier)} revision="{revision}">'
+                            f'<goal id={quoteattr(identifier)} title={quoteattr(new_title)} /></add>'
+                        )
+                    else:
+                        changes.append(
+                            f'<replace id={quoteattr(identifier)} revision="{revision}">'
+                            f'<goal id={quoteattr(identifier)} title={quoteattr(new_title)} /></replace>'
+                        )
+                if changes:
+                    seq = int(state.get("event_seq", 0)) + 1
+                    state["event_seq"] = seq
+                    state.setdefault("goal_directory_events", []).append({
+                        "anchor": turn_ids[-1] if turn_ids else "",
+                        "revision": state["goal_directory_revision"],
+                        "seq": seq,
+                        "content": (
+                            '<goal_directory_changes at='
+                            + quoteattr(self.context_timestamp(time.time()))
+                            + '>\n'
+                            + "\n".join(changes)
+                            + '\n</goal_directory_changes>'
+                        ),
+                    })
+                    state["goal_directory_observed"] = current
+                    dirty = True
+            if dirty:
+                self._db.execute(
+                    "UPDATE transcript_memory_state SET data_json=? WHERE id=1",
+                    (json.dumps(state, ensure_ascii=False),),
+                )
+            return {
+                "snapshot": state["goal_directory_snapshot"],
+                "observed": state["goal_directory_observed"],
+                "events": list(state.get("goal_directory_events", [])),
+                "revision": int(state.get("goal_directory_revision", 0)),
+                "snapshot_revision": int(state.get("goal_directory_snapshot_revision", 0)),
+            }
 
     def persist_transcript_compaction(self, dropped_turn_ids, episode_content):
         with transaction(self._db):
@@ -167,15 +279,22 @@ class TranscriptMemoryStore:
                     if old is not None or identifier in state["overrides"]:
                         state.setdefault("overrides", {})[identifier] = changes[-1]
                 if changes:
+                    seq = int(state.get("event_seq", 0)) + 1
+                    state["event_seq"] = seq
                     state["events"].append({
                         "anchor": turn_ids[-1] if turn_ids else "",
                         "revision": state["revision"],
+                        "seq": seq,
                         "content": '<memory_changes at=' + quoteattr(self.context_timestamp(time.time()))
                         + '>\n' + "\n".join(changes) + '\n</memory_changes>',
                     })
                 state["observed"] = current
             if compact:
                 state.pop("episode_snapshot", None)
+                state.pop("memory_catalog_snapshot", None)
+                state.pop("goal_directory_snapshot", None)
+                state.pop("goal_directory_observed", None)
+                state.pop("goal_directory_events", None)
                 state["history_format"] = 4
                 state["snapshot_revision"] = state["revision"]
                 state["snapshot"] = current
@@ -194,7 +313,7 @@ class TranscriptMemoryStore:
             )
         return state
 
-    def fold_transcript_memory(self, revision):
+    def fold_transcript_memory(self, revision, *, memory_catalog=None, goal_directory=None):
         """Fold only a request's observed revision; never consume concurrent updates."""
         with transaction(self._db):
             row = self._db.execute(
@@ -214,6 +333,21 @@ class TranscriptMemoryStore:
             state["overrides"] = {}
             state["snapshot_overrides"] = {}
             state["events"] = []
+            if memory_catalog is not None:
+                state["memory_catalog_snapshot"] = memory_catalog
+            else:
+                state.pop("memory_catalog_snapshot", None)
+            if goal_directory is not None:
+                normalized_goals = _normalize_goal_directory(goal_directory)
+                goal_rev = int(state.get("goal_directory_revision", 0))
+                state["goal_directory_snapshot"] = normalized_goals
+                state["goal_directory_observed"] = normalized_goals
+                state["goal_directory_events"] = []
+                state["goal_directory_snapshot_revision"] = goal_rev
+            else:
+                state.pop("goal_directory_snapshot", None)
+                state.pop("goal_directory_observed", None)
+                state.pop("goal_directory_events", None)
             self._db.execute(
                 "UPDATE transcript_memory_state SET data_json=? WHERE id=1",
                 (json.dumps(state, ensure_ascii=False),),

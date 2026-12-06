@@ -156,6 +156,44 @@ class ContextWindow:
                 row for row in state["observed"].values() if row["activation"] == "always"
             ])
             snapshot["overrides"] = "\n".join(state["overrides"].values())
+            if (
+                "goal_revision" in snapshot
+                and hasattr(self.store, "list_goals")
+                and hasattr(self.store, "transcript_goal_directory_context")
+            ):
+                policies = getattr(self.config, "policies", None)
+                context_policy = getattr(policies, "context", None)
+                max_visible_goals = getattr(context_policy, "max_visible_goals", 8)
+                goal_state = self.store.transcript_goal_directory_context(
+                    snapshot["turn_ids"],
+                    self.store.list_goals()[:max_visible_goals],
+                )
+                if goal_state["snapshot_revision"] > snapshot["goal_revision"]:
+                    from ..context.rendering import _goal_directory_lines
+                    effective_goals = _goal_directory_lines([
+                        {"id": identifier, "title": title}
+                        for identifier, title in goal_state["observed"].items()
+                    ])
+                    messages.append({
+                        "role": "user",
+                        "content": (
+                            "<goal_directory_changes>\n"
+                            + (effective_goals or "当前无活跃 Goal。")
+                            + "\n</goal_directory_changes>"
+                        ),
+                        "_goal_directory_change": goal_state["revision"],
+                        "_context_prefix": True,
+                    })
+                    snapshot["goal_revision"] = goal_state["revision"]
+                for event in goal_state["events"]:
+                    if event["revision"] > snapshot["goal_revision"]:
+                        messages.append({
+                            "role": "user",
+                            "content": event["content"],
+                            "_goal_directory_change": event["revision"],
+                            "_context_prefix": True,
+                        })
+                snapshot["goal_revision"] = goal_state["revision"]
 
         hard_limit = self.config.max_input_tokens
         compaction_limit = min(hard_limit, context_compaction_tokens(self.config))
@@ -216,23 +254,51 @@ class ContextWindow:
                     summary["content"] if summary is not None else None,
                 )
                 snapshot = prefix["_memory_snapshot"]
+                current_goals_text = snapshot["goals"]
+                current_goal_rows = None
+                if hasattr(self.store, "list_goals"):
+                    policies = getattr(self.config, "policies", None)
+                    context_policy = getattr(policies, "context", None)
+                    max_visible_goals = getattr(context_policy, "max_visible_goals", 8)
+                    current_goal_rows = self.store.list_goals()[:max_visible_goals]
+                    from ..context.rendering import _goal_directory_lines
+                    current_goals_text = _goal_directory_lines(current_goal_rows)
+                current_catalog = (
+                    self.store.memory_catalog_context()
+                    if hasattr(self.store, "memory_catalog_context")
+                    else snapshot.get("catalog", "")
+                )
                 replacement = context_data_message(
                     ("long_term_memories", snapshot["current"]),
                     ("memory_overrides", ""),
-                    ("goal_directory", snapshot["goals"]),
-                    ("memory_catalog", snapshot.get("catalog", "")), required=True,
+                    ("goal_directory", current_goals_text),
+                    ("memory_catalog", current_catalog), required=True,
                     cache_control=False,
                 )
                 prefix["content"] = replacement["content"]
+                snapshot["goals"] = current_goals_text
+                snapshot["catalog"] = current_catalog
                 from ..transcript.recall import remove_folded_memory_evidence
                 state = self.store.transcript_memory_context(snapshot["turn_ids"], track_boundary=False)
                 remove_folded_memory_evidence(messages, {**state.get("folded_overrides", {}), **state["overrides"]})
-                self.store.fold_transcript_memory(snapshot["revision"])
+                self.store.fold_transcript_memory(
+                    snapshot["revision"],
+                    memory_catalog=current_catalog,
+                    goal_directory=current_goal_rows,
+                )
                 state = self.store.transcript_memory_context(snapshot["turn_ids"], track_boundary=False)
                 snapshot["access_generation"] = state["access_generation"]
                 snapshot["access_ids"] = [row["id"] for row in state["snapshot"].values()]
-                removed = sum(bool(m.get("_memory_change")) for m in messages[:history_messages])
-                messages[:] = [m for m in messages if not m.get("_memory_change")]
+                if "goal_revision" in snapshot:
+                    snapshot["goal_revision"] = int(state.get("goal_directory_revision", 0))
+                removed = sum(
+                    bool(m.get("_memory_change") or m.get("_goal_directory_change"))
+                    for m in messages[:history_messages]
+                )
+                messages[:] = [
+                    m for m in messages
+                    if not m.get("_memory_change") and not m.get("_goal_directory_change")
+                ]
                 history_messages -= removed
                 if history_messages > 0 and not messages[history_messages - 1].get("_context_prefix"):
                     mark_message_cache_breakpoint(messages[history_messages - 1])

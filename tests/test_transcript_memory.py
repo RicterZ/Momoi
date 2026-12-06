@@ -398,3 +398,272 @@ def test_episode_context_skips_directory_query_with_frozen_snapshot(store, monke
     context.episode_context_message(['b'], before_timestamp=13)
     assert calls[-1] == (['b'], 8, 13)
     assert len(calls) == 3
+
+
+def _insert_goal(store, goal_id: str, title: str, status: str = "active", updated_at: float | None = None):
+    now = time.time() if updated_at is None else updated_at
+    with store._db:
+        store._db.execute(
+            """INSERT INTO goals(id, title, success_criteria, next_action, source_event_id, status,
+               plan_json, created_at, updated_at)
+               VALUES(?, ?, 'done', 'continue', 'src', ?, '[]', ?, ?)""",
+            (goal_id, title, status, now, now),
+        )
+
+
+def test_memory_catalog_snapshot_freezes_across_recall_mutations_and_refreshes_on_compaction(tmp_path, monkeypatch):
+    from momoi.models import IncomingMessage, AgentReply
+    from momoi.config.models import AppConfig
+    from momoi.integrations.models import LLMConfig
+    from momoi.channel.onebot import OneBotConfig
+    from momoi.runtime import MomoiDaemon
+    from tests.support import provider_catalog
+
+    daemon = MomoiDaemon(AppConfig(
+        providers=provider_catalog(LLMConfig("http://localhost", "test", "model", 100, 0, 1, 0)),
+        channel=OneBotConfig("ws://localhost", "123", 1, 60, 30, 30, 20),
+        system_prompt="test", transcript_turns_min=8, transcript_turns_max=16,
+        episode_unsummarized_tail_turns=2, memory_results=2,
+        database=tmp_path / "catalog.sqlite3", log_level="INFO",
+    ))
+    try:
+        store = daemon.store
+        first_id = add(store, "第一条召回记忆", activation="recall", key="r1")
+        event = IncomingMessage("past", "1", "过去", 1, 1)
+        store.add_event(event)
+        store.commit_turn([event], event.text, AgentReply(["回答"]), turn_id="past")
+        for turn_id in ("t1", "t2", "t3"):
+            store.begin_turn(turn_id, "owner", [turn_id])
+        with store._db:
+            store._db.execute("UPDATE turns SET started_at=? WHERE id != 'past'", (time.time(),))
+
+        calls = 0
+        original_catalog = store.memory_catalog_context
+
+        def counting_catalog(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            return original_catalog(*args, **kwargs)
+
+        monkeypatch.setattr(store, "memory_catalog_context", counting_catalog)
+
+        baseline = daemon.shared_turn_context("t1")["messages"]
+        assert calls == 1
+        assert "1 条" in json.dumps(baseline[0]["content"], ensure_ascii=False)
+
+        # Adding, expiring, or deleting recall memories must not mutate user[0] before compaction.
+        second_id = add(store, "第二条召回记忆", activation="recall", key="r2")
+        add(store, "第三条召回记忆", activation="recall", key="r3")
+        after_add = daemon.shared_turn_context("t2")["messages"]
+        assert calls == 1
+        assert after_add[0]["content"] == baseline[0]["content"]
+
+        with store._db:
+            store._db.execute("UPDATE memories SET expires_at=1 WHERE id=?", (first_id,))
+        store.forget_memory_by_id(second_id, "撤销")
+        after_delete = daemon.shared_turn_context("t2")["messages"]
+        assert calls == 1
+        assert after_delete[0]["content"] == baseline[0]["content"]
+
+        # At compaction boundary, memory_catalog refreshes to the live recall count.
+        add(store, "第四条召回记忆", activation="recall", key="r4")
+        store.transcript_window_turn_limit(8, 16, force_compact=True)
+        compacted = daemon.shared_turn_context("t3")["messages"]
+        assert calls == 2
+        assert "2 条" in json.dumps(compacted[0]["content"], ensure_ascii=False)
+    finally:
+        daemon.store.close()
+
+
+def test_goal_directory_freezes_user0_emits_deltas_and_refreshes_on_compaction(tmp_path):
+    from momoi.models import IncomingMessage, AgentReply
+    from momoi.config.models import AppConfig
+    from momoi.integrations.models import LLMConfig
+    from momoi.channel.onebot import OneBotConfig
+    from momoi.runtime import MomoiDaemon
+    from tests.support import provider_catalog
+
+    daemon = MomoiDaemon(AppConfig(
+        providers=provider_catalog(LLMConfig("http://localhost", "test", "model", 100, 0, 1, 0)),
+        channel=OneBotConfig("ws://localhost", "123", 1, 60, 30, 30, 20),
+        system_prompt="test", transcript_turns_min=8, transcript_turns_max=16,
+        episode_unsummarized_tail_turns=2, memory_results=2,
+        database=tmp_path / "goals.sqlite3", log_level="INFO",
+    ))
+    try:
+        store = daemon.store
+        _insert_goal(store, "g1", "初始目标")
+        event = IncomingMessage("past", "1", "过去", 1, 1)
+        store.add_event(event)
+        store.commit_turn([event], event.text, AgentReply(["回答"]), turn_id="past")
+        for turn_id in ("t1", "t2", "t3", "t4"):
+            store.begin_turn(turn_id, "owner", [turn_id])
+        with store._db:
+            store._db.execute("UPDATE turns SET started_at=? WHERE id != 'past'", (time.time(),))
+
+        baseline = daemon.shared_turn_context("t1")["messages"]
+        baseline_user0 = json.dumps(baseline[0]["content"], ensure_ascii=False)
+        assert "初始目标" in baseline_user0
+
+        # Status/timestamp changes without changing (id, title) emit no delta and keep user[0] identical.
+        store.update_goal_owner("g1", status="waiting", waiting_for="外部事件", next_action="稍后复查")
+        unchanged = daemon.shared_turn_context("t2")["messages"]
+        assert unchanged[0]["content"] == baseline[0]["content"]
+        assert not any(m.get("_goal_directory_change") for m in unchanged)
+
+        # Creating a goal, renaming an existing goal, and closing a goal keep user[0] byte-identical.
+        _insert_goal(store, "g2", "新增目标")
+        after_add = daemon.shared_turn_context("t2")["messages"]
+        assert after_add[0]["content"] == baseline[0]["content"]
+        goal_deltas = [m for m in after_add if m.get("_goal_directory_change")]
+        assert len(goal_deltas) == 1
+        assert "<add " in json.dumps(goal_deltas[0]["content"], ensure_ascii=False)
+        assert "新增目标" in json.dumps(goal_deltas[0]["content"], ensure_ascii=False)
+
+        store.update_goal_owner("g2", title="改名后的目标")
+        with store._db:
+            store._db.execute("UPDATE goals SET status='done', updated_at=? WHERE id='g1'", (time.time(),))
+        after_edit_close = daemon.shared_turn_context("t3")["messages"]
+        assert after_edit_close[0]["content"] == baseline[0]["content"]
+        goal_deltas = [m for m in after_edit_close if m.get("_goal_directory_change")]
+        assert len(goal_deltas) == 2
+        second_delta = json.dumps(goal_deltas[1]["content"], ensure_ascii=False)
+        assert "<replace " in second_delta and "改名后的目标" in second_delta
+        assert "<delete " in second_delta and 'id=\\"g1\\"' in second_delta
+
+        # Replyer's memory_state["events"] never contains goal_directory_changes.
+        replyer_state = store.transcript_memory_context(["past"], track_boundary=False)
+        assert not any("goal_directory" in str(ev.get("content", "")) for ev in replyer_state["events"])
+
+        # Compaction refreshes user[0] and clears goal_directory delta messages.
+        store.transcript_window_turn_limit(8, 16, force_compact=True)
+        compacted = daemon.shared_turn_context("t4")["messages"]
+        compacted_user0 = json.dumps(compacted[0]["content"], ensure_ascii=False)
+        assert "改名后的目标" in compacted_user0
+        assert "初始目标" not in compacted_user0
+        assert not any(m.get("_goal_directory_change") for m in compacted)
+    finally:
+        daemon.store.close()
+
+
+def test_interleaved_memory_and_goal_deltas_preserve_chronological_order(tmp_path):
+    from momoi.models import IncomingMessage, AgentReply
+    from momoi.config.models import AppConfig
+    from momoi.integrations.models import LLMConfig
+    from momoi.channel.onebot import OneBotConfig
+    from momoi.runtime import MomoiDaemon
+    from tests.support import provider_catalog
+
+    daemon = MomoiDaemon(AppConfig(
+        providers=provider_catalog(LLMConfig("http://localhost", "test", "model", 100, 0, 1, 0)),
+        channel=OneBotConfig("ws://localhost", "123", 1, 60, 30, 30, 20),
+        system_prompt="test", transcript_turns_min=8, transcript_turns_max=16,
+        episode_unsummarized_tail_turns=2, memory_results=2,
+        database=tmp_path / "interleave.sqlite3", log_level="INFO",
+    ))
+    try:
+        store = daemon.store
+        event = IncomingMessage("past", "1", "过去", 1, 1)
+        store.add_event(event)
+        store.commit_turn([event], event.text, AgentReply(["回答"]), turn_id="past")
+        store.begin_turn("t1", "owner", ["t1"])
+        with store._db:
+            store._db.execute("UPDATE turns SET started_at=? WHERE id != 'past'", (time.time(),))
+
+        daemon.shared_turn_context("t1")
+        _insert_goal(store, "g1", "先建目标")
+        first = daemon.shared_turn_context("t1")["messages"]
+        add(store, "后加记忆", activation="always", key="m1")
+        second = daemon.shared_turn_context("t1")["messages"]
+        _insert_goal(store, "g2", "再建目标")
+        third = daemon.shared_turn_context("t1")["messages"]
+
+        markers = [
+            "goal" if m.get("_goal_directory_change") else "memory"
+            for m in third
+            if m.get("_goal_directory_change") or m.get("_memory_change")
+        ]
+        assert markers == ["goal", "memory", "goal"]
+        assert first[0]["content"] == second[0]["content"] == third[0]["content"]
+    finally:
+        daemon.store.close()
+
+
+def test_shared_turn_context_uses_lightweight_goal_directory_without_baseline_retrieval(tmp_path, monkeypatch):
+    from momoi.config.models import AppConfig
+    from momoi.integrations.models import LLMConfig
+    from momoi.channel.onebot import OneBotConfig
+    from momoi.runtime import MomoiDaemon
+    from tests.support import provider_catalog
+
+    daemon = MomoiDaemon(AppConfig(
+        providers=provider_catalog(LLMConfig("http://localhost", "test", "model", 100, 0, 1, 0)),
+        channel=OneBotConfig("ws://localhost", "123", 1, 60, 30, 30, 20),
+        system_prompt="test", transcript_turns_min=8, transcript_turns_max=16,
+        episode_unsummarized_tail_turns=2, memory_results=2,
+        database=tmp_path / "lightweight.sqlite3", log_level="INFO",
+    ))
+    try:
+        _insert_goal(daemon.store, "g1", "轻量目录")
+        daemon.store.begin_turn("t1", "owner", ["t1"])
+        monkeypatch.setattr(
+            daemon,
+            "owner_context_baseline",
+            lambda: (_ for _ in ()).throw(AssertionError("owner_context_baseline should not be called")),
+        )
+        shared = daemon.shared_turn_context("t1")
+        assert "轻量目录" in json.dumps(shared["messages"][0]["content"], ensure_ascii=False)
+        assert "轻量目录" in daemon.goal_directory_context()
+    finally:
+        daemon.store.close()
+
+
+def test_mid_turn_compaction_refreshes_goal_directory_and_memory_catalog_snapshots(store):
+    _insert_goal(store, "g1", "旧目标")
+    add(store, "旧召回", activation="recall", key="r1")
+    mem_state = store.transcript_memory_context(["a"])
+    goal_state = store.transcript_goal_directory_context(["a"], store.list_goals())
+    old_catalog = store.transcript_memory_catalog_snapshot(store.memory_catalog_context)
+    prefix = context_data_message(
+        ("long_term_memories", ""),
+        ("goal_directory", '<goal id="g1" title="旧目标" />'),
+        ("memory_catalog", old_catalog),
+        required=True,
+        cache_control=False,
+    )
+    prefix["_memory_snapshot"] = {
+        "revision": mem_state["revision"],
+        "goal_revision": goal_state["revision"],
+        "turn_ids": ["a"],
+        "current": "",
+        "goals": '<goal id="g1" title="旧目标" />',
+        "catalog": old_catalog,
+        "overrides": "",
+    }
+    messages = [
+        prefix,
+        {"role": "user", "content": "历史" * 1000, "_history_turn_ids": ["a"]},
+        {"role": "user", "content": "当前"},
+    ]
+    window = ContextWindow(SimpleNamespace(max_input_tokens=100000, context_compaction_ratio=1), store, None)
+
+    # Mid-turn goal + recall changes do not rewrite user[0]; goal delta is appended.
+    _insert_goal(store, "g2", "新目标")
+    add(store, "新召回", activation="recall", key="r2")
+    original_prefix = json.dumps(prefix["content"], ensure_ascii=False)
+    assert window.fit([], messages, [], 2) == 2
+    assert json.dumps(prefix["content"], ensure_ascii=False) == original_prefix
+    assert any(m.get("_goal_directory_change") for m in messages)
+
+    # Triggering mid-turn compaction refreshes user[0] and persists the new snapshots.
+    window.config.max_input_tokens = 800
+    assert window.fit([], messages, [], 2) == 1
+    refreshed = json.dumps(prefix["content"], ensure_ascii=False)
+    assert "新目标" in refreshed
+    assert "2 条" in refreshed
+    assert not any(m.get("_goal_directory_change") for m in messages)
+    assert store.transcript_memory_catalog_snapshot(lambda: "should-not-run") == store.memory_catalog_context()
+    persisted_goals = store.transcript_goal_directory_context(["a"], store.list_goals())
+    assert "g2" in persisted_goals["snapshot"]
+    assert not persisted_goals["events"]
+

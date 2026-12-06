@@ -175,7 +175,6 @@ class OwnerWorkflow:
         return "\n".join(results)
 
     def _phone_planner_context(self, batch, turn_id, channel, carryover=""):
-        self.owner_context_baseline()
         shared = self.shared_turn_context(turn_id)
         memories = shared["memories"]
         draft = TurnDraft(memory_context=memories, memory_conversation=shared["history"])
@@ -396,7 +395,6 @@ class OwnerWorkflow:
             await self._complete_phone_batch(batch, turn_id, channel)
             return
         prepared_at = time.monotonic()
-        self.owner_context_baseline()
         reconciliation_control = self._apply_reconciliation_commands(batch)
         directives: list[str] = []
         directives.extend(self._interruption_notices.pop(channel.name, []))
