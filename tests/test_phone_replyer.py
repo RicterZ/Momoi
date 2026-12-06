@@ -11,24 +11,60 @@ from momoi.runtime.agent.phone_replyer import PhoneReplyer
 from tests.support import config
 
 
+def _phone_store_mock(
+    *,
+    long_term_memories='',
+    current_state='',
+    self_state='',
+    history=(),
+    exchanges=None,
+    memory_events=(),
+    snapshot_overrides=None,
+):
+    store = Mock()
+    store.transcript_memory_context.return_value = {
+        'snapshot': {'1': {'id': 1, 'content': long_term_memories}} if long_term_memories else {},
+        'snapshot_overrides': dict(snapshot_overrides or {}),
+        'events': list(memory_events),
+    }
+    store._memory_context.side_effect = lambda rows: long_term_memories if list(rows) else ''
+    store.scoped_memory_context.return_value = current_state
+    store.self_state_context.return_value = self_state
+    store.turn_exchanges.return_value = dict(exchanges or {})
+    store.phone_history_rows.return_value = list(history)
+    return store
+
+
 @pytest.mark.parametrize('output', ['你好', '[WAIT]', 'tool', ''])
 def test_phone_prompt_and_tool_free_completion(tmp_path, output):
     cfg = config(str(tmp_path))
-    store = Mock()
-    store.always_memory_context.return_value = '常驻记忆'
-    store.scoped_memory_context.return_value = '当前状态'
-    store.self_state_context.return_value = '{"activity": {"text": "休息"}}'
-    store.turn_exchanges.return_value = {}
-    store.phone_history_rows.return_value = [
-        {'turn_id': 'old', 'role': 'user', 'content': '之前的话'},
-        {'turn_id': 'old', 'role': 'assistant', 'content': '之前的回应'},
-    ]
+    store = _phone_store_mock(
+        long_term_memories='常驻记忆',
+        current_state='当前状态',
+        self_state='{"activity": {"text": "休息"}}',
+        history=[
+            {'turn_id': 'old', 'role': 'user', 'content': '之前的话'},
+            {'turn_id': 'old', 'role': 'assistant', 'content': '之前的回应'},
+        ],
+    )
     async def complete(system, messages, tools):
         assert tools == []
-        assert '没有工具' in system and '[WAIT]' in system
-        assert cfg.soul_prompt in system
-        assert [m['content'] for m in messages[1:]] == ['之前的话', '之前的回应', '现在的话']
-        assert '常驻记忆' in str(messages[0]) and '当前状态' in str(messages[0])
+        assert isinstance(system, list) and len(system) == 1
+        assert system[0]['cache_control'] == {'type': 'ephemeral'}
+        system_text = system[0]['text']
+        assert '没有工具' in system_text and '[WAIT]' in system_text
+        assert cfg.soul_prompt in system_text
+        assert '后台 Planner 正在并行判断及执行' not in system_text
+        assert messages[1] == {'role': 'user', 'content': '之前的话'}
+        assert messages[2] == {
+            'role': 'assistant',
+            'content': [{'type': 'text', 'text': '之前的回应', 'cache_control': {'type': 'ephemeral'}}],
+        }
+        assert messages[3] == {'role': 'user', 'content': '现在的话'}
+        assert '常驻记忆' in str(messages[0])
+        assert '当前状态' not in str(messages[0]) and '当前时间' not in str(messages[0])
+        assert '当前状态' in str(messages[-1]) and '当前时间' in str(messages[-1])
+        assert '后台 Planner 正在并行判断及执行' in str(messages[-1])
         return ProviderResponse([{'type': 'text', 'text': output}],
                                 [ToolCall('x', 'qq_poke', {})] if output == 'tool' else [])
     replyer = PhoneReplyer(cfg, store, SimpleNamespace(complete=complete))
@@ -38,6 +74,7 @@ def test_phone_prompt_and_tool_free_completion(tmp_path, output):
             asyncio.run(replyer.generate([event], 'now'))
     else:
         assert asyncio.run(replyer.generate([event], 'now')) == ('' if output == '[WAIT]' else output)
+    store.transcript_memory_context.assert_called_once_with(['old'], track_boundary=False)
     store.record_turn_usage.assert_called_once()
 
 
@@ -85,12 +122,7 @@ def test_phone_executor_delivery_and_archive(tmp_path, output, stale):
 
 
 def test_phone_removes_chat_actions_before_tts(tmp_path):
-    store = Mock()
-    store.always_memory_context.return_value = ''
-    store.scoped_memory_context.return_value = ''
-    store.self_state_context.return_value = ''
-    store.turn_exchanges.return_value = {}
-    store.phone_history_rows.return_value = []
+    store = _phone_store_mock()
     async def complete(system, messages, tools):
         return ProviderResponse([{'type': 'text', 'text': '我在听呢\n\nemotion://content-sigh\nqq://poke'}], [])
     replyer = PhoneReplyer(config(str(tmp_path)), store, SimpleNamespace(complete=complete))
@@ -104,12 +136,7 @@ def test_phone_runtime_thinking_override(tmp_path, effort):
     cfg = replace(config(str(tmp_path)), thinking_stages={
         'replyer': 'high', **({'phone_replyer': effort} if effort is not None else {}),
     })
-    store = Mock()
-    store.always_memory_context.return_value = ''
-    store.scoped_memory_context.return_value = ''
-    store.self_state_context.return_value = ''
-    store.turn_exchanges.return_value = {}
-    store.phone_history_rows.return_value = []
+    store = _phone_store_mock()
     async def complete(system, messages, tools):
         assert requested_thinking_effort('medium') == ('off' if effort is None else effort or 'medium')
         return ProviderResponse([{'type': 'text', 'text': '你好'}], [])
@@ -126,14 +153,9 @@ def test_phone_prompt_dashboard_edit_is_used_next_request(tmp_path):
     assert '语音通话' in settings.read('phone_replyer')['content']
     settings.update('phone_replyer', '电话自定义表达要求')
     assert (tmp_path / 'PHONE_REPLYER.md').read_text() == '电话自定义表达要求'
-    store = Mock()
-    store.always_memory_context.return_value = ''
-    store.scoped_memory_context.return_value = ''
-    store.self_state_context.return_value = ''
-    store.turn_exchanges.return_value = {}
-    store.phone_history_rows.return_value = []
+    store = _phone_store_mock()
     async def complete(system, messages, tools):
-        assert '电话自定义表达要求' in system
+        assert isinstance(system, list) and '电话自定义表达要求' in system[0]['text']
         return ProviderResponse([{'type': 'text', 'text': '你好'}], [])
     asyncio.run(PhoneReplyer(cfg, store, SimpleNamespace(complete=complete)).generate([], 'now'))
     assert settings.update('phone_replyer', '')['content'].strip()
@@ -142,12 +164,7 @@ def test_phone_prompt_dashboard_edit_is_used_next_request(tmp_path):
 @pytest.mark.parametrize('fail', [False, True])
 def test_phone_stream_buffers_paragraphs_and_flushes_only_on_success(tmp_path, fail):
     from momoi.llm.streaming import ProviderEvent
-    store = Mock()
-    store.always_memory_context.return_value = ''
-    store.scoped_memory_context.return_value = ''
-    store.self_state_context.return_value = ''
-    store.turn_exchanges.return_value = {}
-    store.phone_history_rows.return_value = []
+    store = _phone_store_mock()
     sent = []
     async def stream(*args):
         yield ProviderEvent('text_delta', '好\n')
@@ -175,12 +192,7 @@ def test_phone_stream_buffers_paragraphs_and_flushes_only_on_success(tmp_path, f
 
 def test_phone_end_marker_flushes_tail_and_ignores_trailing_output(tmp_path):
     from momoi.llm.streaming import ProviderEvent
-    store = Mock()
-    store.always_memory_context.return_value = ''
-    store.scoped_memory_context.return_value = ''
-    store.self_state_context.return_value = ''
-    store.turn_exchanges.return_value = {}
-    store.phone_history_rows.return_value = []
+    store = _phone_store_mock()
     sent = []
     async def stream(*args):
         yield ProviderEvent('text_delta', '好\n\n我觉得可以[EN')
@@ -204,12 +216,7 @@ def test_phone_stream_timeout_does_not_speak_incomplete_tail(tmp_path, monkeypat
     async def short_timeout(awaitable, timeout):
         return await original(awaitable, .01)
     monkeypatch.setattr(module.asyncio, 'wait_for', short_timeout)
-    store = Mock()
-    store.always_memory_context.return_value = ''
-    store.scoped_memory_context.return_value = ''
-    store.self_state_context.return_value = ''
-    store.turn_exchanges.return_value = {}
-    store.phone_history_rows.return_value = []
+    store = _phone_store_mock()
     sent = []
     async def stream(*args):
         yield ProviderEvent('text_delta', '好\n\n我觉')
@@ -548,12 +555,7 @@ def test_interrupted_phone_turn_lets_planner_finish_and_reports_next_turn(tmp_pa
 
 def test_phone_end_marker_still_records_provider_usage(tmp_path):
     from momoi.llm.streaming import ProviderEvent
-    store = Mock()
-    store.always_memory_context.return_value = ''
-    store.scoped_memory_context.return_value = ''
-    store.self_state_context.return_value = ''
-    store.turn_exchanges.return_value = {}
-    store.phone_history_rows.return_value = []
+    store = _phone_store_mock()
     async def stream(*args):
         yield ProviderEvent('text_delta', '好[END]')
         yield ProviderEvent('response', data=ProviderResponse(
@@ -574,12 +576,11 @@ def test_phone_replyer_renders_self_state_xml_and_escapes_operation_result(tmp_p
     from xml.etree import ElementTree
 
     cfg = replace(config(str(tmp_path)), affinity_enabled=True)
-    store = Mock()
-    store.always_memory_context.return_value = '<memory id="1" kind="fact" key="k">常驻</memory>'
-    store.scoped_memory_context.return_value = '<memory id="2" kind="state" key="s">状态</memory>'
-    store.self_state_context.return_value = '{"affinity": 72, "last_heartbeat_at": "2026-08-31T19:00:00+08:00"}'
-    store.turn_exchanges.return_value = {}
-    store.phone_history_rows.return_value = []
+    store = _phone_store_mock(
+        long_term_memories='<memory id="1" kind="fact" key="k">常驻</memory>',
+        current_state='<memory id="2" kind="state" key="s">状态</memory>',
+        self_state='{"affinity": 72, "last_heartbeat_at": "2026-08-31T19:00:00+08:00"}',
+    )
     captured = []
 
     async def complete(_system, messages, _tools):
@@ -592,12 +593,127 @@ def test_phone_replyer_renders_self_state_xml_and_escapes_operation_result(tmp_p
 
     bg_text = captured[0][0]['content'][0]['text']
     bg_root = ElementTree.fromstring(f'<ctx>\n{bg_text}\n</ctx>')
-    assert bg_root.findtext('self_state/affinity') == '72/100'
-    assert bg_root.find('self_state/heartbeat').attrib['at'] == '2026-08-31T19:00:00+08:00'
-    assert '{"affinity"' not in bg_text
+    assert bg_root.findtext('long_term_memories/memory') == '常驻'
+    assert bg_root.find('self_state') is None
+    assert bg_root.find('current_state') is None
+    assert '当前时间' not in bg_text
 
     op_text = captured[0][-1]['content'][0]['text']
     op_root = ElementTree.fromstring(f'<ctx>\n{op_text}\n</ctx>')
-    assert op_root.find('current_state') is None
+    assert op_root.findtext('current_state/memory') == '状态'
+    assert op_root.findtext('self_state/affinity') == '72/100'
+    assert op_root.find('self_state/heartbeat').attrib['at'] == '2026-08-31T19:00:00+08:00'
+    assert '{"affinity"' not in op_text
     assert op_root.findtext('operation_result').strip() == '结果 a < b & </current_state></operation_result>'
-    assert [child.tag for child in op_root] == ['runtime_directives', 'operation_result']
+    assert [child.tag for child in op_root] == ['current_state', 'runtime_directives', 'operation_result', 'self_state']
+
+
+def test_phone_replyer_cache_prefix_stable_across_reaction_and_supplement(tmp_path):
+    import time
+    from dataclasses import replace
+    from momoi.models import AgentReply
+    from momoi.runtime import MomoiDaemon
+
+    cfg = replace(config(str(tmp_path)), affinity_enabled=True)
+    daemon = MomoiDaemon(cfg)
+    try:
+        now = time.time()
+        with daemon.store._db:
+            daemon.store._db.execute(
+                """INSERT INTO memories(kind,key,content,activation,authority,
+                   source_event_id,evidence_quote,created_at,updated_at,scope_key)
+                   VALUES('fact','owner_name','林深','always','owner','seed','seed',?,?,'')""",
+                (now, now),
+            )
+            daemon.store._db.execute(
+                """INSERT INTO memories(kind,key,content,activation,authority,
+                   source_event_id,evidence_quote,created_at,updated_at,scope_key)
+                   VALUES('state','mood','工作中','scoped','owner','seed','seed',?,?,'current_state')""",
+                (now, now),
+            )
+        # Seed one completed phone history turn so phone_history_rows is non-empty.
+        prev = IncomingMessage('prev-e', 'prev-m', '在吗', 1, 1, channel='qq_call')
+        daemon.store.add_event(prev)
+        daemon.store.begin_turn('prev-turn', 'owner', ['prev-e'])
+        daemon.store.commit_turn(
+            [prev],
+            prev.text,
+            AgentReply(['我在呢']),
+            turn_id='prev-turn',
+            target_channel='qq_call',
+        )
+        outbox_row = daemon.store._db.execute("SELECT id FROM outbox WHERE turn_id='prev-turn'").fetchone()
+        if outbox_row is not None:
+            daemon.store.mark_sent(outbox_row[0])
+        # Freeze Planner's transcript memory snapshot at prev-turn.
+        daemon.store.transcript_memory_context(['prev-turn'])
+
+        # Start current phone turn.
+        curr = IncomingMessage('curr-e', 'curr-m', '帮我查一下天气', 2, 2, channel='qq_call')
+        daemon.store.add_event(curr)
+        daemon.store.begin_turn('curr-turn', 'owner', ['curr-e'])
+
+        captured = []
+
+        async def complete(system, messages, tools):
+            captured.append((system, messages))
+            reply = '稍等，我查一下' if len(captured) == 1 else '今天晴天'
+            return ProviderResponse([{'type': 'text', 'text': reply}], [])
+
+        async def run():
+            replyer = PhoneReplyer(daemon.config, daemon.store, SimpleNamespace(complete=complete))
+            # Call 1: initial reaction with a dynamic notice.
+            await replyer.generate([curr], 'curr-turn', notice='上一轮仍在执行')
+            # Mutate an always-memory between calls to verify user[0] stays frozen.
+            with daemon.store._db:
+                daemon.store._db.execute(
+                    """INSERT INTO memories(kind,key,content,activation,authority,
+                       source_event_id,evidence_quote,created_at,updated_at,scope_key)
+                       VALUES('fact','pet','有一只猫','always','owner','curr','curr',?,?,'')""",
+                    (now + 1, now + 1),
+                )
+            # Call 2: supplement with operation_result.
+            await replyer.generate([curr], 'curr-turn', operation_result='今天晴天')
+
+        asyncio.run(run())
+        assert len(captured) == 2
+        (sys1, msgs1), (sys2, msgs2) = captured
+
+        # 1. System is a pure static block list with cache_control, identical across both calls.
+        assert isinstance(sys1, list) and len(sys1) == 1
+        assert sys1 == sys2
+        assert sys1[0]['cache_control'] == {'type': 'ephemeral'}
+        assert '上一轮仍在执行' not in sys1[0]['text']
+        assert '后台 Planner 正在并行判断及执行' not in sys1[0]['text']
+
+        # 2. user[0] is frozen and byte-identical across both calls; no dynamic fields inside.
+        assert msgs1[0] == msgs2[0]
+        assert msgs1[0]['content'][0]['cache_control'] == {'type': 'ephemeral'}
+        user0_text = msgs1[0]['content'][0]['text']
+        assert '林深' in user0_text
+        assert '有一只猫' not in user0_text
+        assert '当前时间' not in user0_text
+        assert 'current_state' not in user0_text
+        assert 'self_state' not in user0_text
+
+        # 3. phone_history_rows tail carries a cache breakpoint.
+        # msgs1: [user0, hist_user, hist_assistant(cached), curr_user, tail1]
+        assert msgs1[1] == {'role': 'user', 'content': '在吗'}
+        assert msgs1[2]['role'] == 'assistant'
+        assert msgs1[2]['content'][-1]['cache_control'] == {'type': 'ephemeral'}
+        # In call 2, the new always-memory delta is appended as a _memory_change event, not rewriting user[0].
+        assert any(m.get('_memory_change') for m in msgs2[1:-2])
+
+        # 4. Dynamic fields only live in the trailing user message without cache_control.
+        tail1_text = msgs1[-1]['content'][0]['text']
+        tail2_text = msgs2[-1]['content'][0]['text']
+        assert 'cache_control' not in msgs1[-1]['content'][0]
+        assert 'cache_control' not in msgs2[-1]['content'][0]
+        assert '当前时间：' in tail1_text and '工作中' in tail1_text
+        assert '上一轮仍在执行' in tail1_text
+        assert '后台 Planner 正在并行判断及执行' in tail1_text
+        assert '当前时间：' in tail2_text and '工作中' in tail2_text
+        assert '今天晴天' in tail2_text
+        assert '后台 Planner 已返回操作回执' in tail2_text
+    finally:
+        daemon.store.close()
