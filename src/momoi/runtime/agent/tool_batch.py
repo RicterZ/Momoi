@@ -45,6 +45,8 @@ REPLY_REVIEW = (
 PARALLEL_HISTORY_READS = frozenset({
     "episode_search", "episode_read",
 })
+REPLY_PROGRESS_REMINDER_CALL_INTERVAL = 3
+REPLY_PROGRESS_REMINDER_MIN_SECONDS = 5.0
 
 
 SettleOwnerUpdates = Callable[
@@ -63,6 +65,8 @@ class ToolBatchState:
     last_sent_bubbles: list[ChannelMessage] | None = None
     last_sent_channel: str = ""
     calls_since_reply: int = 0
+    since_reply_started_at: float | None = None
+    last_reminder_calls: int = 0
 
 
 @dataclass(frozen=True)
@@ -484,6 +488,7 @@ class ToolBatchExecutor:
         return result
 
     async def execute(self, request: ToolBatchRequest) -> ToolBatchResult:
+        batch_started_at = time.monotonic()
         execution = request.execution
         state = request.state
         batch = _BatchEffects(
@@ -813,32 +818,46 @@ class ToolBatchExecutor:
                 ))
 
         calls_since_reply = state.calls_since_reply
+        since_reply_started_at = state.since_reply_started_at
+        last_reminder_calls = state.last_reminder_calls
         notice_blocks: list[dict[str, Any]] = []
         if execution.stage == "owner" and not (
                 request.workflow is not None and "phone_result" in request.workflow.tool_names):
             # A successful reply anywhere in this batch satisfies the progress reminder.
             if any(name == "reply" and ok for name, ok in completed_calls):
                 calls_since_reply = 0
+                since_reply_started_at = None
+                last_reminder_calls = 0
             else:
-                calls_since_reply += sum(
+                non_reply_calls = sum(
                     name != "reply" for name, _ in completed_calls
                 )
-                if (calls_since_reply // 3 > state.calls_since_reply // 3):
-                    text = (
-                        '<runtime_notice type="reply_progress_reminder">\n'
-                        f'自本轮开始或上次成功 reply 以来，已连续执行 {calls_since_reply} 次非 reply 工具调用，'
-                        '尚未向用户发送新的回应。\n'
-                        '用户可能已经等待较久。请优先调用 reply，告知目前已确认的部分信息、'
-                        '当前进展或仍需核实的事项，再继续后续工作。\n'
-                        '不要编造结果、承诺完成时间或重复上一条回应；这不是要求结束任务。\n'
-                        '</runtime_notice>'
-                    )
-                    notice_blocks.append({"type": "text", "text": text})
-                    self.store.append_turn_journal(request.turn_id, "runtime_notice", {
-                        "type": "reply_progress_reminder", "text": text,
-                        "calls_since_reply": calls_since_reply,
-                        "call_id": request.call_id, "round": request.round_number,
-                    }, trust="runtime")
+                if non_reply_calls > 0:
+                    if since_reply_started_at is None:
+                        since_reply_started_at = batch_started_at
+                    calls_since_reply += non_reply_calls
+                    elapsed = max(0.0, time.monotonic() - since_reply_started_at)
+                    if (
+                        calls_since_reply - last_reminder_calls >= REPLY_PROGRESS_REMINDER_CALL_INTERVAL
+                        and elapsed >= REPLY_PROGRESS_REMINDER_MIN_SECONDS
+                    ):
+                        last_reminder_calls = calls_since_reply
+                        text = (
+                            '<runtime_notice type="reply_progress_reminder">\n'
+                            f'自本轮开始或上次成功 reply 以来，已连续执行 {calls_since_reply} 次非 reply 工具调用（耗时约 {elapsed:.1f} 秒），'
+                            '尚未向用户发送新的回应。\n'
+                            '用户可能已经等待较久。请优先调用 reply，告知目前已确认的部分信息、'
+                            '当前进展或仍需核实的事项，再继续后续工作。\n'
+                            '不要编造结果、承诺完成时间或重复上一条回应；这不是要求结束任务。\n'
+                            '</runtime_notice>'
+                        )
+                        notice_blocks.append({"type": "text", "text": text})
+                        self.store.append_turn_journal(request.turn_id, "runtime_notice", {
+                            "type": "reply_progress_reminder", "text": text,
+                            "calls_since_reply": calls_since_reply,
+                            "elapsed_seconds": round(elapsed, 2),
+                            "call_id": request.call_id, "round": request.round_number,
+                        }, trust="runtime")
         request.messages.append({"role": "user", "content": [*results, *image_blocks, *notice_blocks]})
         # Keep the model's actual assistant text and native tool exchange for
         # later Turns. Delivered speech is confirmed separately by the stored
@@ -864,6 +883,8 @@ class ToolBatchExecutor:
                 last_sent_bubbles=batch.last_sent_bubbles,
                 last_sent_channel=batch.last_sent_channel,
                 calls_since_reply=calls_since_reply,
+                since_reply_started_at=since_reply_started_at,
+                last_reminder_calls=last_reminder_calls,
             ),
             last_tool_error=last_tool_error,
             protocol_error=protocol_error,

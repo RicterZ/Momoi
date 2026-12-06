@@ -3,7 +3,7 @@
 CREATE_SUBAGENT = {
     "name": "create_subagent",
     "description": (
-        "把需要外部工具的任务派发给后台 Worker（联网搜索、MCP 服务、网页读取、文件、命令、Skill 等）。"
+        "把需要外部工具或耗时执行的任务派发给后台 Worker（联网搜索、MCP 服务、网页读取、命令执行、Skill、批量文件处理等）。"
         "立即返回，不等待结果；同一时间只运行一个 Worker，其余排队。"
         "Worker 没有人格、记忆和聊天记录，只能看到 task 文本，所以 task 要写清目标、已知信息、约束和需要交回的结果。"
         "派发后可先 reply 告诉用户正在处理；Worker 汇报进展或完成时，运行时会唤醒你再处理结果。"

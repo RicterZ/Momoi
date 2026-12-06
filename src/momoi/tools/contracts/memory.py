@@ -27,7 +27,7 @@ MEMORY_TOOL_SPECS: list[dict[str, Any]] = [
                 "query": {
                     "type": "string",
                     "description": (
-                        '字面关键词用空格分隔，词之间为 OR，例如：可爱 夸奖 喜欢小桃。'
+                        '字面关键词用空格分隔，词之间为 OR，例如：通勤 地铁 早高峰。'
                     ),
                 },
                 "filters": {
@@ -181,20 +181,20 @@ MEMORY_TOOL_SPECS: list[dict[str, Any]] = [
     {
         "name": "memory_operation",
         "description": (
-            '更改持久化记忆或临时状态（scope=current_state）。持久化记忆可用 memory_scope 指定适用工作流：通用记忆省略或填空字符串；仅 webhook 使用的填 webhook；仅心跳使用的填 heartbeat；仅某个 Goal 使用的填 goal:<已知 Goal ID>。主题标签和 kind 不决定领域。请把明确的领域要求传给后台审核，审核模型必须遵守；不能确认 Goal ID 时不要猜。对于现有临时状态，使用 current_state：replace 用于更新，forget 用于删除。新状态只能由后台状态维护添加；此范围内禁止 add。为 replace 提供 ttl_seconds，forget 则省略。若无新鲜证据，请勿续期。以下审查规则仅适用于持久化记忆：运行时附加召回的记忆和对话；私有审查在该 Turn 提交后运行。接受不意味着更改已生效。请勿重复已接受的请求。'
+            '提交持久化记忆（scope=memory，交后台审核）或已有临时状态（scope=current_state，直接更新/删除）的变更请求。无新证据时不续期 current_state，不重复提交已接受的请求。'
         ),
         "input_schema": {
             "type": "object",
             "properties": {
                 "type": {
                     "type": "string", "enum": ["add", "replace", "forget"],
-                    "description": '操作类型，而非记忆类别。add 仅创建持久化记忆请求；replace 更新或更正现有事实，包括用户否定旧说法后给出的新结论；持久化记忆的 forget 仅用于用户明确要求删除或不再保留信息，事实纠正不能当作遗忘。对于 current_state，replace 原子性地替换现有主题/键的值和 TTL；无需单独的 forget。',
+                    "description": '操作类型。持久化记忆支持 add/replace/forget（事实纠正用 replace，forget 仅用于明确要求删除）；current_state 仅支持 replace（原子替换值与 TTL）或 forget。',
                 },
                 "content": {
                     "type": "string",
                     "minLength": 1,
                     "maxLength": 2000,
-                    "description": 'add/replace 的新范围化事实；forget 则受其约束。保留用户的极性、对象、条件和持续时间。持久化记忆正文只写结论，不附证据、记录日期或纠正经过；事实本身必要的日期保留，依据单独填 evidence。',
+                    "description": 'add/replace 的新结论（保留极性、对象、条件与持续时间）；forget 写明要删除的内容。持久化记忆正文只写结论，不附证据、记录日期或纠正经过。',
                 },
                 "evidence": {
                     "type": "string",
@@ -203,21 +203,21 @@ MEMORY_TOOL_SPECS: list[dict[str, Any]] = [
                     "description": '来自当前认证用户消息的精确连续引用。',
                 },
                 "scope": {"type": "string", "enum": ["memory", "current_state"],
-                          "description": '存储类别：memory（默认）用于持久化事实、偏好、规则或关系；current_state 仅用于更新或删除现有临时事实或限时行为（最长 48 小时）。持久化记忆种类和激活由后台审查分类，而非 type 参数。'},
+                          "description": '存储类别：memory（默认，持久记忆）或 current_state（最长 48 小时的已有临时状态）。'},
                 "memory_scope": {"type": "string", "maxLength": 200,
                                  "pattern": "^(?:|heartbeat|webhook|goal:[^\\s]+)$",
-                                 "description": '持久化记忆的适用工作流（领域），不是 kind/tags。空字符串或省略表示全局通用；webhook/heartbeat 或 goal:<已知 Goal ID> 表示只在对应工作流使用。主模型应根据用户明确要求和记忆实际用途选择，并把该值交给后台审核。'},
+                                 "description": '持久化记忆适用工作流（非 kind/tags）：省略或空字符串表示全局；webhook、heartbeat 或 goal:<已知 Goal ID> 表示仅限对应工作流，不猜测 Goal ID。'},
                 "subject": {"type": "string", "minLength": 1, "maxLength": 128,
                             "description": 'current_state 仅限：用户、助手或已建立的实体。'},
                 "key": {"type": "string", "minLength": 1, "maxLength": 64,
                         "pattern": "^[a-z][a-z0-9_.-]*$",
-                        "description": 'current_state 仅限：不带主题前缀的维度；复用现有键。对于 owner.diet.intake 使用 subject=owner，key=diet.intake。replace/forget 需要现有维度；不允许添加。'},
+                        "description": 'current_state 仅限：不带主体前缀的已有维度键（如 owner.diet.intake 用 subject=owner, key=diet.intake）。'},
                 "ttl_seconds": {"type": "integer", "minimum": 1, "maximum": MAX_TTL_SECONDS,
-                                "description": 'current_state replace 仅限：本次写入中由证据支持的剩余持续时间。'},
+                                "description": 'current_state replace 仅限：由证据支持的剩余有效秒数。'},
                 "target_id": {
                     "type": "integer",
                     "minimum": 1,
-                    "description": '持久记忆：仅当本回合已显示可选的 memory_id 时使用；未知时省略。当前状态请使用 subject/key 替代。',
+                    "description": '持久化记忆可选目标 memory_id（仅限本回合已见）；current_state 请用 subject/key。',
                 },
             },
             "required": ["type", "content", "evidence"],

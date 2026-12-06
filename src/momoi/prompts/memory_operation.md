@@ -46,7 +46,7 @@ meta.triggers 按工具字段中的统一触发词定义选择：通常 1 个，
 
 practice 写入（包括改写、合并）必须显式填写 meta.verification：verified 或 unverified。
 只有 execution_evidence 中的实际执行回执能支持验证；核对工具输入、结果是否确实执行并成功验证了这条方法，而非仅接受、排队或搜索到相关说明。
-verified 必须将支持该方法的 execution ID 原样填入 meta.basis；不能编造 ID、用主人口述、助手声称成功或旧记忆的 verified 标签代替执行记录。
-仅有主人口头要求、假设或缺少足够执行证据时使用 unverified，不能继承旧正文的 verified 状态。
+verified 必须将支持该方法的 execution ID 原样填入 meta.basis；不能编造 ID、用用户口述、助手声称成功或旧记忆的 verified 标签代替执行记录。
+仅有用户口头要求、假设或缺少足够执行证据时使用 unverified，不能继承旧正文的 verified 状态。
 meta.pitfalls 可选，最多三条、每条不超过 200 字，只写材料支持的已知坑，不编造。basis、pitfalls 不放进正文。
 其他 kind 不填写这些验证字段。仅调整标签、触发词时省略验证字段以保留旧值；修改验证状态时一并填写 verification，verified 同时填写有效 basis。

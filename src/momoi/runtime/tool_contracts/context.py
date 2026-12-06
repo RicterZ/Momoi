@@ -2,13 +2,10 @@ import copy
 from typing import Any
 
 CUE_QUERY_TOOL_DESCRIPTION = (
-    '每项是一条自然语言语义查询，用简短句子或有明确关系的短语描述要找的内容，保留谁做什么、对什么的偏好或事件之间的关系；'
-    '不要堆砌关键词，也不要把一句话拆成多个单词查询。空格分词和 OR 规则仅用于 keyword，不适用于 semantic。'
-    '例如 semantic=["老师通常如何安排晚餐来控制饮食"]，而不是 ["老师 晚餐 饮食 控制"]；'
-    'semantic=["老师对小桃主动联系他的态度"]，而不是 ["老师", "小桃", "主动", "联系"]。'
-    '只依据已知上下文解析指代，保留可区分的姓名与标识符，不猜答案、不补写未知经历。'
-    '直接描述内容，不加“此前”“之前讨论过”等检索前缀；只有时间本身是条件时才写具体时间。'
-    '无需知道原始措辞；同时语义检索话题摘要及单独嵌入的 CUES。'
+    '自然语言语义查询列表：每项用简短句子或带关系的短语描述要找的内容，不堆砌或拆成单词'
+    '（例如 ["用户通常如何安排晚餐来控制饮食"]，而非 ["用户 晚餐 饮食 控制"]；'
+    '["用户对助手主动联系的态度"]，而非 ["用户", "助手", "主动", "联系"]）。'
+    '只依据已知上下文解析指代，不猜答案、不加“此前”“之前讨论过”等前缀；时间是条件时再写具体时间。同时检索记忆、话题摘要与 CUES。'
 )
 from ...tools.contracts.memory import MEMORY_TOOL_SPECS
 from ...memory.storage.records import MEMORY_KINDS
@@ -19,10 +16,8 @@ _EPISODE_TIME_RANGE = next(s for s in MEMORY_TOOL_SPECS if s["name"] == "episode
 
 
 RECALL_SCOPE_CONTRACT = (
-    'semantic 和 keyword 可省略或为空；仅指定 kind、tags 或 scope 时按条件获取记忆，不检索 Episode。'
-    '至少提供一个查询或筛选条件。semantic 可提供互补查询，无需凑满数量，不把未知答案写成事实。'
-    'keyword 是所有查询共用的字面 OR 锚点。tags 和 scope 只过滤已确认记忆，不限制 Episode 话题；'
-    '普通搜索省略 tags，避免漏掉未标标签的相关记忆。time_range 只限定 Episode 话题。需要原文时用 episode_read。'
+    '至少提供一个查询或筛选条件；仅指定 kind/tags/scope 时只查记忆、不查 Episode；'
+    'tags/scope/kind 仅过滤记忆，time_range 仅过滤 Episode。普通搜索省略 tags；需要原文时用 episode_read。'
 )
 
 
@@ -37,15 +32,11 @@ def recall_correction(message: str) -> dict[str, Any]:
 RECALL_TOOL_SPEC: dict[str, Any] = {
     "name": "recall",
     "description": (
-        "检索已确认记忆和话题摘要。需要缺失的历史证据时调用，当前上下文充分时无需调用。"
-        "历史原文中的 USER 指用户，ASSISTANT 指你（助手）；每条消息中的“我”指该条说话人，不把用户的处境、要求或话语归给助手，反之亦然。"
-        "依赖结果的操作须等待检索成功；同一回合可追加搜索，每次返回本次证据，已有证据保留在上下文。"
+        "检索已确认记忆和话题摘要；同一回合可追加搜索，每次只返回本次证据。"
+        "原文中 USER 为用户、ASSISTANT 为助手，消息里的“我”指该条说话人。"
         + RECALL_SCOPE_CONTRACT
-        + "直接相连的话题合并为一条，以其中最近活跃的话题展示：被修订的话题以最新修订版展示，"
-        "revises 指向被替代的旧话题，问历史或变化过程时才用 episode_read 读取旧话题；"
-        "supplements 是同组较早或并列的话题，按需参考。"
-        "revised_by 表示其中的决定或说法已被修订，回答当前状态时以修订者为准。"
-        "follows_up、followed_by、context 是未展开的关联话题指针，需要时用 episode_read 读取。"
+        + "相连话题合并展示最新活跃项：revises 指向被替代旧话题，revised_by 表示已被修订（当前状态以修订者为准），"
+        "supplements 为同组并列/较早话题，follows_up/followed_by/context 为未展开关联指针，按需用 episode_read 读取。"
     ),
     "input_schema": {
         "type": "object",
@@ -58,7 +49,7 @@ RECALL_TOOL_SPEC: dict[str, Any] = {
             "keyword": {
                 "type": "array", "maxItems": 6, "uniqueItems": True,
                 "items": {"type": "string", "minLength": 1, "maxLength": 60, "pattern": r"\S"},
-                "description": '可选，共用的字面关键词 OR 锚点；每项内多个词用空格分隔，数组项之间也为 OR，例如 ["可爱 夸奖", "喜欢小桃"]。这些词只做字面匹配，不替代 semantic 中的自然语言描述。只用已知关键词，无可靠词时省略。',
+                "description": '可选，共用字面关键词 OR 锚点；项内空格分词与项间均为 OR（例如 ["通勤 地铁", "早高峰"]）。仅做字面匹配，无可靠关键词时省略。',
             },
             "kind": {
                 "type": "array", "uniqueItems": True, "maxItems": len(MEMORY_KINDS),
