@@ -18,16 +18,9 @@ def _phone_store_mock(
     self_state='',
     history=(),
     exchanges=None,
-    memory_events=(),
-    snapshot_overrides=None,
 ):
     store = Mock()
-    store.transcript_memory_context.return_value = {
-        'snapshot': {'1': {'id': 1, 'content': long_term_memories}} if long_term_memories else {},
-        'snapshot_overrides': dict(snapshot_overrides or {}),
-        'events': list(memory_events),
-    }
-    store._memory_context.side_effect = lambda rows: long_term_memories if list(rows) else ''
+    store.always_memory_context.return_value = long_term_memories
     store.scoped_memory_context.return_value = current_state
     store.self_state_context.return_value = self_state
     store.turn_exchanges.return_value = dict(exchanges or {})
@@ -74,7 +67,8 @@ def test_phone_prompt_and_tool_free_completion(tmp_path, output):
             asyncio.run(replyer.generate([event], 'now'))
     else:
         assert asyncio.run(replyer.generate([event], 'now')) == ('' if output == '[WAIT]' else output)
-    store.transcript_memory_context.assert_called_once_with(['old'], track_boundary=False)
+    store.always_memory_context.assert_called_once_with()
+    store.transcript_memory_context.assert_not_called()
     store.record_turn_usage.assert_called_once()
 
 
@@ -645,8 +639,6 @@ def test_phone_replyer_cache_prefix_stable_across_reaction_and_supplement(tmp_pa
         outbox_row = daemon.store._db.execute("SELECT id FROM outbox WHERE turn_id='prev-turn'").fetchone()
         if outbox_row is not None:
             daemon.store.mark_sent(outbox_row[0])
-        # Freeze Planner's transcript memory snapshot at prev-turn.
-        daemon.store.transcript_memory_context(['prev-turn'])
 
         # Start current phone turn.
         curr = IncomingMessage('curr-e', 'curr-m', '帮我查一下天气', 2, 2, channel='qq_call')
@@ -664,20 +656,15 @@ def test_phone_replyer_cache_prefix_stable_across_reaction_and_supplement(tmp_pa
             replyer = PhoneReplyer(daemon.config, daemon.store, SimpleNamespace(complete=complete))
             # Call 1: initial reaction with a dynamic notice.
             await replyer.generate([curr], 'curr-turn', notice='上一轮仍在执行')
-            # Mutate an always-memory between calls to verify user[0] stays frozen.
-            with daemon.store._db:
-                daemon.store._db.execute(
-                    """INSERT INTO memories(kind,key,content,activation,authority,
-                       source_event_id,evidence_quote,created_at,updated_at,scope_key)
-                       VALUES('fact','pet','有一只猫','always','owner','curr','curr',?,?,'')""",
-                    (now + 1, now + 1),
-                )
             # Call 2: supplement with operation_result.
             await replyer.generate([curr], 'curr-turn', operation_result='今天晴天')
 
         asyncio.run(run())
         assert len(captured) == 2
         (sys1, msgs1), (sys2, msgs2) = captured
+
+        # PhoneReplyer stays lightweight and never writes Planner's transcript_memory_state.
+        assert daemon.store._db.execute("SELECT COUNT(*) FROM transcript_memory_state").fetchone()[0] == 0
 
         # 1. System is a pure static block list with cache_control, identical across both calls.
         assert isinstance(sys1, list) and len(sys1) == 1
@@ -686,23 +673,21 @@ def test_phone_replyer_cache_prefix_stable_across_reaction_and_supplement(tmp_pa
         assert '上一轮仍在执行' not in sys1[0]['text']
         assert '后台 Planner 正在并行判断及执行' not in sys1[0]['text']
 
-        # 2. user[0] is frozen and byte-identical across both calls; no dynamic fields inside.
+        # 2. user[0] is byte-identical across both calls; no dynamic fields inside.
         assert msgs1[0] == msgs2[0]
         assert msgs1[0]['content'][0]['cache_control'] == {'type': 'ephemeral'}
         user0_text = msgs1[0]['content'][0]['text']
         assert '林深' in user0_text
-        assert '有一只猫' not in user0_text
         assert '当前时间' not in user0_text
         assert 'current_state' not in user0_text
         assert 'self_state' not in user0_text
 
-        # 3. phone_history_rows tail carries a cache breakpoint.
+        # 3. phone_history_rows tail carries a cache breakpoint and prefix is identical across calls.
         # msgs1: [user0, hist_user, hist_assistant(cached), curr_user, tail1]
+        assert msgs1[:3] == msgs2[:3]
         assert msgs1[1] == {'role': 'user', 'content': '在吗'}
         assert msgs1[2]['role'] == 'assistant'
         assert msgs1[2]['content'][-1]['cache_control'] == {'type': 'ephemeral'}
-        # In call 2, the new always-memory delta is appended as a _memory_change event, not rewriting user[0].
-        assert any(m.get('_memory_change') for m in msgs2[1:-2])
 
         # 4. Dynamic fields only live in the trailing user message without cache_control.
         tail1_text = msgs1[-1]['content'][0]['text']

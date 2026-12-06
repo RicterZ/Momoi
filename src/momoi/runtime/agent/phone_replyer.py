@@ -18,30 +18,14 @@ from ..turn_support import context_data_message, mark_message_cache_breakpoint
 
 class PhoneReplyer(ReplyerBase):
     def messages(self, events, turn_id, *, operation_result=None, notice=""):
-        history_rows = self.store.phone_history_rows(turn_id)
-        turn_ids = list(dict.fromkeys(str(row["turn_id"]) for row in history_rows if row.get("turn_id")))
-        # Read Planner's frozen snapshot without moving its compaction boundary.
-        memory_state = self.store.transcript_memory_context(turn_ids, track_boundary=False)
         background = context_data_message(
-            ("long_term_memories", self.store._memory_context(memory_state["snapshot"].values())),
-            ("memory_overrides", "\n".join(memory_state["snapshot_overrides"].values())),
+            ("long_term_memories", self.store.always_memory_context()),
             required=True,
         )
-        selected = []
-        selected_turn_ids = []
-        for row in history_rows:
-            selected.append({"role": row["role"], "content": str(row["content"])})
-            selected_turn_ids.append(str(row.get("turn_id") or ""))
-        for event in reversed(memory_state.get("events") or ()):
-            indexes = [i for i, tid in enumerate(selected_turn_ids) if tid == event["anchor"]]
-            index = max(indexes) + 1 if indexes else 0
-            selected.insert(index, {
-                "role": "user",
-                "content": event["content"],
-                "_memory_change": event["revision"],
-                "_context_prefix": True,
-            })
-            selected_turn_ids.insert(index, None)
+        selected = [
+            {"role": row["role"], "content": str(row["content"])}
+            for row in self.store.phone_history_rows(turn_id)
+        ]
         if selected:
             mark_message_cache_breakpoint(selected[-1])
         current = []
