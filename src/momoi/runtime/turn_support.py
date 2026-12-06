@@ -99,6 +99,7 @@ USER_CONTEXT_SECTION_ORDER = (
     "recent_topic_reference",
     "recent_heartbeats",
     "runtime_directives",
+    "operation_result",
     "reply_rhythm",
     "self_state",
     "affinity",
@@ -121,7 +122,7 @@ def pack_user_context(*items: tuple[str, str]) -> str:
     # These sections are serialized by the context renderers, which escape
     # individual values. Other sections still contain plain text.
     structured = {
-        "long_term_memories", "recall_memories", "goal_directory",
+        "long_term_memories", "memory_overrides", "recall_memories", "goal_directory",
         "recent_episodes", "self_state", "episode_directory",
         "current_state", "due_goal", "scoped_memories", "triggered_memories", "triggered_episodes",
     }

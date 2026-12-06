@@ -1,7 +1,6 @@
 """Project actual dialogue and user-facing actions, keeping internal planner records out of replies."""
 from datetime import datetime
 from zoneinfo import ZoneInfo
-from xml.sax.saxutils import escape
 from ...storage.delivery.actions import QQ_POKE_MARKER, QQ_POKE_DESCRIPTION
 from ..turn_support import tool_result_block
 
@@ -28,7 +27,7 @@ def visible_dialogue(rows, *, timezone="UTC", memory_events=()):
             text = QQ_POKE_DESCRIPTION
         if role == "user":
             timestamp = datetime.fromtimestamp(float(row["created_at"]), ZoneInfo(str(timezone))).isoformat()
-            text = f'[message][{timestamp}][user] {escape(text)}'
+            text = f'[message][{timestamp}][user] {text}'
         selected.append({"role": role, "content": text})
         turn_ids.append(str(row.get("turn_id") or ""))
     # Match Planner: changes follow the last visible message of their anchor turn.

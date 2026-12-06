@@ -65,7 +65,10 @@ def recent_episode_lines(
 
 
 def due_goal_lines(
-    goal: Mapping[str, object], *, scheduled_review_at: str
+    goal: Mapping[str, object],
+    *,
+    scheduled_review_at: str,
+    owner_idle_gap: str = "",
 ) -> str:
     attributes = {
         key: str(goal[key])
@@ -108,7 +111,12 @@ def due_goal_lines(
                     SubElement(schedule_node, "time").text = str(value)
         elif schedule.get("every_seconds") is not None:
             schedule_node.set("every_seconds", str(schedule["every_seconds"]))
-    return tostring(record, encoding="unicode")
+    xml = tostring(record, encoding="unicode")
+    if owner_idle_gap:
+        gap_node = Element("owner_idle_gap")
+        gap_node.text = owner_idle_gap
+        xml += "\n" + tostring(gap_node, encoding="unicode")
+    return xml
 
 
 def heartbeat_self_state_lines(value: str = "{}", *, current_time: str = "") -> str:

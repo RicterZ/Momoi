@@ -184,6 +184,35 @@ class ProvidersToolsTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "unknown user context section"):
             pack_user_context(("not_a_section", "x"))
 
+    def test_pack_user_context_does_not_double_escape_memory_overrides_and_due_goal_gap(
+        self,
+    ) -> None:
+        from xml.etree import ElementTree
+        from momoi.runtime.context.presentation import due_goal_lines
+
+        override_xml = (
+            '<replace id="7" revision="2">'
+            '<memory id="7" kind="preference" key="drink">喜欢 &amp; 常喝美式</memory>'
+            '</replace>'
+        )
+        due_xml = due_goal_lines(
+            {"id": "g1", "status": "active", "title": "复查 & 提醒", "success_criteria": "a < b"},
+            scheduled_review_at="2026-08-31T20:00:00+08:00",
+            owner_idle_gap="用户最后一条消息在 2026-08-31 19:00，已 1 小时未发送消息 & 暂无新输入。",
+        )
+        rendered = pack_user_context(
+            ("memory_overrides", override_xml),
+            ("due_goal", due_xml),
+        )
+        self.assertNotIn("&lt;replace", rendered)
+        root = ElementTree.fromstring(f"<ctx>\n{rendered}\n</ctx>")
+        self.assertEqual(root.findtext("memory_overrides/replace/memory"), "喜欢 & 常喝美式")
+        self.assertEqual(root.findtext("due_goal/goal/title"), "复查 & 提醒")
+        self.assertEqual(
+            root.findtext("due_goal/owner_idle_gap"),
+            "用户最后一条消息在 2026-08-31 19:00，已 1 小时未发送消息 & 暂无新输入。",
+        )
+
     def test_tool_result_envelope_is_uniform_and_deterministically_truncated(
         self,
     ) -> None:

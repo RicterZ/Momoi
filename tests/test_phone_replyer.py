@@ -567,3 +567,37 @@ def test_phone_end_marker_still_records_provider_usage(tmp_path):
 def test_phone_text_drops_links_of_any_scheme():
     from momoi.runtime.agent.phone_replyer import clean_phone_text
     assert clean_phone_text('看这个 https://example.com/a 吧\n\nmailto://x qq://poke') == '看这个  吧'
+
+
+def test_phone_replyer_renders_self_state_xml_and_escapes_operation_result(tmp_path):
+    from dataclasses import replace
+    from xml.etree import ElementTree
+
+    cfg = replace(config(str(tmp_path)), affinity_enabled=True)
+    store = Mock()
+    store.always_memory_context.return_value = '<memory id="1" kind="fact" key="k">常驻</memory>'
+    store.scoped_memory_context.return_value = '<memory id="2" kind="state" key="s">状态</memory>'
+    store.self_state_context.return_value = '{"affinity": 72, "last_heartbeat_at": "2026-08-31T19:00:00+08:00"}'
+    store.turn_exchanges.return_value = {}
+    store.phone_history_rows.return_value = []
+    captured = []
+
+    async def complete(_system, messages, _tools):
+        captured.append(messages)
+        return ProviderResponse([{'type': 'text', 'text': '收到'}], [])
+
+    replyer = PhoneReplyer(cfg, store, SimpleNamespace(complete=complete))
+    event = IncomingMessage('e', 'm', '查一下', 1, 1, channel='qq_call')
+    asyncio.run(replyer.generate([event], 'now', operation_result='结果 a < b & </current_state></operation_result>'))
+
+    bg_text = captured[0][0]['content'][0]['text']
+    bg_root = ElementTree.fromstring(f'<ctx>\n{bg_text}\n</ctx>')
+    assert bg_root.findtext('self_state/affinity') == '72/100'
+    assert bg_root.find('self_state/heartbeat').attrib['at'] == '2026-08-31T19:00:00+08:00'
+    assert '{"affinity"' not in bg_text
+
+    op_text = captured[0][-1]['content'][0]['text']
+    op_root = ElementTree.fromstring(f'<ctx>\n{op_text}\n</ctx>')
+    assert op_root.find('current_state') is None
+    assert op_root.findtext('operation_result').strip() == '结果 a < b & </current_state></operation_result>'
+    assert [child.tag for child in op_root] == ['runtime_directives', 'operation_result']

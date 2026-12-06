@@ -23,7 +23,7 @@ def render_bubble(
         prefix = "[message]" + (f"[{time}]" if time else "") + "[user]"
         if turn:
             prefix += f"[turn:{turn}]"
-        return prefix + " " + escape(text)
+        return prefix + " " + text
     attributes = ""
     if time:
         attributes += f" time={quoteattr(time)}"

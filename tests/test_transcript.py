@@ -143,9 +143,9 @@ def test_bubble_boundaries_preserve_internal_newlines_and_literal_markup(row):
         build_groups([row(index, part) for index, part in enumerate(parts, 1)])
     )
     if row is owner:
-        from xml.sax.saxutils import escape
         for part in parts:
-            assert escape(part) in text(messages[0])
+            assert part in text(messages[0])
+        assert "&lt;" not in text(messages[0]) and "&amp;" not in text(messages[0])
         assert text(messages[0]).count('[message]') == 2
         split = render_messages(build_groups([row(1, "地址：上海"), row(2, "电话：138")]))
         assert text(split[0]).count('[message]') == 2

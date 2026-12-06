@@ -312,7 +312,8 @@ class SubagentWorkflow:
                 item = inbox.pop(0)
                 delivered[item["id"]] = item["message"]
                 live_messages.append({"role": "user", "content": (
-                    f"<planner_message id=\"{item['id']}\">\n{item['message']}\n</planner_message>\n"
+                    f"<planner_message id={quoteattr(str(item['id']))}>\n"
+                    f"{escape(str(item['message']))}\n</planner_message>\n"
                     "派发者发来的消息。需要回答时用 subagent_report 回答，reply_to 填这条消息的 id；"
                     "然后按调整后的要求继续任务。"
                 )})
@@ -337,9 +338,10 @@ class SubagentWorkflow:
         messages = [{"role": "user", "content": [{
             "type": "text",
             "text": (
-                f"<task id=\"{task_id}\" title=\"{task['title']}\" current_time=\"{now}\" "
-                f"workdir=\"{self.tool_executor.artifact_root.resolve()}\">\n"
-                f"{task['task']}\n</task>" + (worker_practices_text(practices) if WORKER_PRACTICE_INJECT else "")
+                f"<task id={quoteattr(str(task_id))} title={quoteattr(str(task['title']))} "
+                f"current_time={quoteattr(now)} "
+                f"workdir={quoteattr(str(self.tool_executor.artifact_root.resolve()))}>\n"
+                f"{escape(str(task['task']))}\n</task>" + (worker_practices_text(practices) if WORKER_PRACTICE_INJECT else "")
             ),
             "cache_control": {"type": "ephemeral"},
         }]}]
