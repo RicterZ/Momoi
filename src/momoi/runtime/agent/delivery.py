@@ -306,6 +306,7 @@ class BubbleDelivery:
         previous_bubbles: list[ChannelMessage] | None,
         previous_channel: str,
         allow_paragraphs: bool = False,
+        start_index: int = 0,
     ) -> BubbleDeliveryResult:
         if not call.id:
             return BubbleDeliveryResult(
@@ -355,8 +356,11 @@ class BubbleDelivery:
                 }
             )
         delivery_context = latest_delivery_context(current_events, target.name)
-        self.store.queue_progress(turn_id, call.id, bubbles, target.name,
-                                  **({"delivery_context": delivery_context} if delivery_context else {}))
+        self.store.queue_progress(
+            turn_id, call.id, bubbles, target.name,
+            start_index=start_index,
+            **({"delivery_context": delivery_context} if delivery_context else {}),
+        )
         self.outbox_changed.set()
         return BubbleDeliveryResult(
             {

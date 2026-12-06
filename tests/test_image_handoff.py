@@ -132,8 +132,8 @@ def test_reply_sends_stored_image_or_rejects_before_speaking(tmp_path, valid):
         result = results[0]
         if valid:
             assert result["state"] == "sent"
-            assert [item["kind"] for item in result["deliveries"]] == ["text", "image"]
-            assert sent[1]["segments"][0]["data"]["file"] == "base64://" + base64.b64encode(PNG).decode("ascii")
+            assert [item["kind"] for item in result["deliveries"]] == ["image", "text"]
+            assert sent[0]["segments"][0]["data"]["file"] == "base64://" + base64.b64encode(PNG).decode("ascii")
             stored = daemon.store._db.execute(
                 "SELECT payload_json FROM outbox WHERE kind<>'text'").fetchone()[0]
             assert "base64" not in stored and identifier in stored

@@ -6,6 +6,17 @@ from ...models import OutboxMessage
 from ..core.integrity import decode_stored_json
 
 
+def is_attachment_payload(payload: dict | None) -> bool:
+    if not payload or payload.get("emotion_slug"):
+        return False
+    if payload.get("action") == "forward":
+        return True
+    return any(
+        segment.get("type") not in {"text", "reply", "at"}
+        for segment in payload.get("segments") or []
+    )
+
+
 class DeliveryStore:
     def outbox_dispatchable(self, outbox_id: int) -> bool:
         return self._db.execute(
@@ -15,25 +26,20 @@ class DeliveryStore:
         ).fetchone() is not None
 
     def due_outbox(self) -> list[OutboxMessage]:
+        now = time.time()
         rows = self._db.execute(
             """SELECT o.id, o.turn_id, o.text, o.state, o.attempts,
-                      o.kind, o.media_path, o.payload_json, o.target_channel
+                      o.kind, o.media_path, o.payload_json, o.target_channel,
+                      o.next_attempt_at
                FROM outbox AS o
-               WHERE o.state IN ('pending', 'ambiguous')
+               WHERE o.state NOT IN ('sent', 'failed', 'superseded')
                  AND NOT (o.state='ambiguous' AND o.dedupe_key LIKE 'webhook-video:%')
-                 AND o.next_attempt_at <= ?
-                 AND NOT EXISTS (
-                     SELECT 1 FROM outbox AS earlier
-                     WHERE earlier.id < o.id
-                       AND earlier.target_channel = o.target_channel
-                       AND earlier.state NOT IN ('sent', 'failed', 'superseded')
-                       AND NOT (earlier.state='ambiguous' AND earlier.dedupe_key LIKE 'webhook-video:%')
-                 )
-               ORDER BY o.id""",
-            (time.time(),),
+               ORDER BY o.id"""
         ).fetchall()
         messages: list[OutboxMessage] = []
+        blocked_lanes: set[tuple[str, str]] = set()
         for row in rows:
+            channel = str(row["target_channel"] or "")
             raw = str(row["payload_json"] or "")
             payload = (
                 decode_stored_json(
@@ -57,6 +63,15 @@ class DeliveryStore:
                     }
                 else:
                     payload = normalize_channel_message(str(row["text"]))
+            lane = "attachment" if is_attachment_payload(payload) else "standard"
+            lane_key = (channel, lane)
+            if lane_key in blocked_lanes:
+                continue
+            blocked_lanes.add(lane_key)
+            if row["state"] not in ("pending", "ambiguous"):
+                continue
+            if float(row["next_attempt_at"] or 0) > now:
+                continue
             stored_media = str(row["media_path"] or "")
             resolved_media = (
                 str(self._resolve_asset_path(stored_media)) if stored_media else None
@@ -76,7 +91,7 @@ class DeliveryStore:
                     kind=row["kind"],
                     media_path=resolved_media,
                     payload=payload,
-                    channel=str(row["target_channel"] or ""),
+                    channel=channel,
                 )
             )
         return messages

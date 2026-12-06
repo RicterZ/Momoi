@@ -191,6 +191,7 @@ class OutboxStore:
         *,
         voice: bool = False,
         delivery_context: dict | None = None,
+        start_index: int = 0,
     ) -> None:
         if voice and (len(messages) != 1 or not isinstance(messages[0], str) or not messages[0].strip()):
             raise ValueError("voice progress requires one nonempty text string")
@@ -201,7 +202,8 @@ class OutboxStore:
                    WHERE id=? AND state='running'""",
                 (now, turn_id),
             )
-            for index, message in enumerate(messages):
+            for offset, message in enumerate(messages):
+                index = start_index + offset
                 if voice:
                     # Keep only the original text and delivery mode in SQLite.
                     # The worker synthesizes audio in memory before sending.

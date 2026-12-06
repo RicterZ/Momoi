@@ -360,56 +360,89 @@ class ToolBatchExecutor:
             result = {"ok": False, "error": attachment_error, "bubbles": [],
                       "message": "附件无效，本次回应没有生成也没有发送任何内容；修正附件后再回应，不要声称已发送。"}
         else:
+            mode = call.arguments.get("mode", "text")
+            attachments = copy.deepcopy(call.arguments.get("attachments", [])) if mode == "text" else []
+            attachments_dispatched = 0
+            attachment_channel = target.name
             try:
                 reply_request = replace(request, delivery_channel=target,
                                         state=ToolBatchState(batch.previous_tool_name, batch.last_sent_bubbles, batch.last_sent_channel))
                 owner_revision = self.store.owner_channel_revision(target.name)
-                if target.name == "dashboard":
-                    await target.set_typing(True)
-                try:
-                    bubbles = await self._generate_reply(call, reply_request)
-                finally:
-                    if target.name == "dashboard":
-                        await target.set_typing(False)
-                mode = call.arguments.get("mode", "text")
-                first_call_updated = first_call_reply and (
-                    bool(batch.owner_updates) or self.store.owner_channel_revision(target.name) != owner_revision
-                )
-                if first_call_updated:
-                    # Give the first response a chance; reconsider the rest after the interjection.
-                    bubbles = bubbles[:1]
-                if mode == "text":
-                    bubbles = [*bubbles, *copy.deepcopy(call.arguments.get("attachments", []))]
-                if not bubbles:
-                    result = {"ok": True, "state": "no_reply", "bubbles": [], "mode": mode}
-                else:
-                    delivery_call = ToolCall(call.id, "send_voice" if mode == "voice" else "send_bubbles",
-                                             {"text": "\n\n".join(bubbles)} if mode == "voice" else {"bubbles": bubbles})
-                    dispatch = self.bubble_delivery.dispatch_voice if mode == "voice" else self.bubble_delivery.dispatch
-                    call_context = latest_delivery_context(request.current_events, target.name) or {}
-                    if first_call_updated and target.session_valid(call_context):
-                        call_context = {**call_context, **target.routing_context()}
-                    delivery = dispatch(delivery_call, turn_id=request.turn_id, stage=execution.stage,
+                if attachments:
+                    attachment_call = ToolCall(call.id, "send_bubbles", {"bubbles": attachments})
+                    attachment_delivery = self.bubble_delivery.dispatch(
+                        attachment_call, turn_id=request.turn_id, stage=execution.stage,
                         round_number=request.round_number, delivery_channel=target,
                         heartbeat_turn=execution.heartbeat,
                         heartbeat_owner_event_revision=request.heartbeat_owner_event_revision,
                         current_events=request.current_events,
                         previous_tool_name=batch.previous_tool_name, previous_bubbles=batch.last_sent_bubbles,
                         previous_channel=batch.last_sent_channel,
-                        **({"delivery_context": call_context} if mode == "voice" and call_context else {}))
-                    if mode == "voice":
-                        delivery = await delivery
-                    if delivery.result.get("ok"):
-                        if ((not first_call_reply and self.store.owner_channel_revision(target.name) != owner_revision)
-                                or (request.yield_requested and request.yield_requested())):
-                            self.store.cancel_pending_outbox(target.name, "owner_message_superseded_outbox")
-                            self.outbox_changed.set()
-                        result = {**await self.bubble_delivery.wait_reply(request.turn_id, call.id), "mode": mode}
+                        start_index=0,
+                    )
+                    if not attachment_delivery.result.get("ok"):
+                        result = {**attachment_delivery.result, "bubbles": [], "mode": mode}
                     else:
-                        result = {**delivery.result, "bubbles": [], "mode": mode}
-                    if delivery.bubbles is not None:
-                        batch.last_sent_bubbles = copy.deepcopy(result["bubbles"])
-                        batch.last_sent_channel = delivery.channel
+                        attachments_dispatched = len(attachments)
+                        attachment_channel = attachment_delivery.channel or target.name
+                if not attachments or attachments_dispatched:
+                    if target.name == "dashboard":
+                        await target.set_typing(True)
+                    try:
+                        bubbles = await self._generate_reply(call, reply_request)
+                    finally:
+                        if target.name == "dashboard":
+                            await target.set_typing(False)
+                    first_call_updated = first_call_reply and (
+                        bool(batch.owner_updates) or self.store.owner_channel_revision(target.name) != owner_revision
+                    )
+                    if first_call_updated:
+                        # Give the first response a chance; reconsider the rest after the interjection.
+                        bubbles = bubbles[:1]
+                    if not bubbles:
+                        if attachments_dispatched:
+                            result = {**await self.bubble_delivery.wait_reply(request.turn_id, call.id), "mode": mode}
+                            batch.last_sent_bubbles = copy.deepcopy(result["bubbles"])
+                            batch.last_sent_channel = attachment_channel
+                        else:
+                            result = {"ok": True, "state": "no_reply", "bubbles": [], "mode": mode}
+                    else:
+                        delivery_call = ToolCall(call.id, "send_voice" if mode == "voice" else "send_bubbles",
+                                                 {"text": "\n\n".join(bubbles)} if mode == "voice" else {"bubbles": bubbles})
+                        dispatch = self.bubble_delivery.dispatch_voice if mode == "voice" else self.bubble_delivery.dispatch
+                        call_context = latest_delivery_context(request.current_events, target.name) or {}
+                        if first_call_updated and target.session_valid(call_context):
+                            call_context = {**call_context, **target.routing_context()}
+                        delivery = dispatch(delivery_call, turn_id=request.turn_id, stage=execution.stage,
+                            round_number=request.round_number, delivery_channel=target,
+                            heartbeat_turn=execution.heartbeat,
+                            heartbeat_owner_event_revision=request.heartbeat_owner_event_revision,
+                            current_events=request.current_events,
+                            previous_tool_name=batch.previous_tool_name, previous_bubbles=batch.last_sent_bubbles,
+                            previous_channel=batch.last_sent_channel,
+                            **({"start_index": attachments_dispatched} if mode == "text" else {}),
+                            **({"delivery_context": call_context} if mode == "voice" and call_context else {}))
+                        if mode == "voice":
+                            delivery = await delivery
+                        if delivery.result.get("ok"):
+                            if ((not first_call_reply and self.store.owner_channel_revision(target.name) != owner_revision)
+                                    or (request.yield_requested and request.yield_requested())):
+                                self.store.cancel_pending_outbox(target.name, "owner_message_superseded_outbox")
+                                self.outbox_changed.set()
+                            result = {**await self.bubble_delivery.wait_reply(request.turn_id, call.id), "mode": mode}
+                            if delivery.bubbles is not None or attachments_dispatched:
+                                batch.last_sent_bubbles = copy.deepcopy(result["bubbles"])
+                                batch.last_sent_channel = delivery.channel or attachment_channel
+                        elif attachments_dispatched:
+                            partial = await self.bubble_delivery.wait_reply(request.turn_id, call.id)
+                            result = {**partial, **delivery.result, "mode": mode,
+                                      "bubbles": partial.get("bubbles", []),
+                                      "deliveries": partial.get("deliveries", [])}
+                            if partial.get("bubbles"):
+                                batch.last_sent_bubbles = copy.deepcopy(partial["bubbles"])
+                                batch.last_sent_channel = str(partial.get("channel") or attachment_channel)
+                        else:
+                            result = {**delivery.result, "bubbles": [], "mode": mode}
             except ProviderError as error:
                 result = {"ok": False, "error": "replyer_provider_error",
                           "message": safe_preview(str(error), 500)}
@@ -424,6 +457,21 @@ class ToolBatchExecutor:
             except Exception as error:
                 logger.exception("reply_generation_failed")
                 result = {"ok": False, "error": "reply_generation_failed", "message": type(error).__name__}
+            if attachments_dispatched and not result.get("ok") and "deliveries" not in result:
+                partial = await self.bubble_delivery.wait_reply(request.turn_id, call.id)
+                result = {
+                    **partial,
+                    **result,
+                    "mode": mode,
+                    "bubbles": partial.get("bubbles", []),
+                    "deliveries": partial.get("deliveries", []),
+                }
+                if partial.get("bubbles"):
+                    result["message"] = (
+                        f"{result.get('message', '')}（附件已先发出，见 deliveries，请勿重复发送附件）"
+                    ).strip()
+                    batch.last_sent_bubbles = copy.deepcopy(partial["bubbles"])
+                    batch.last_sent_channel = str(partial.get("channel") or attachment_channel)
         action_bubbles = self.store.reply_action_bubbles(request.turn_id, call.id)
         if action_bubbles:
             result["bubbles"] = action_bubbles + list(result.get("bubbles", []))

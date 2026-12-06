@@ -62,6 +62,87 @@ class OutboxInterruptTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sent, ['text', 'image', 'text'])
         self.assertEqual(gap.await_count, 1)
 
+    async def test_attachment_sends_immediately_while_text_waits_in_gap(self):
+        image = Path(self.daemon.config.database).parent / 'instant.png'
+        image.write_bytes(b'png')
+        media = {'segments': [{'type': 'image', 'data': {'file': str(image)}}]}
+        self.store.begin_turn('web-instant', 'owner', [])
+        self.store.queue_progress('web-instant', 'reply', ['第一条', '第二条'], 'onebot')
+        gap_entered = asyncio.Event()
+        release_gap = asyncio.Event()
+        attachment_sent = asyncio.Event()
+        stop = asyncio.Event()
+        sent = []
+
+        async def blocking_gap(outbox_id, delay):
+            gap_entered.set()
+            await release_gap.wait()
+
+        async def send(payload):
+            seg_type = payload['segments'][0]['type']
+            sent.append(seg_type)
+            if seg_type == 'image':
+                attachment_sent.set()
+            if len(sent) == 3:
+                stop.set()
+            return f'qq-{len(sent)}'
+
+        self.daemon._wait_outbox_gap = blocking_gap
+        self.daemon.channel.send_message = send
+        worker = asyncio.create_task(self.daemon._outbox_worker(stop))
+        try:
+            await asyncio.wait_for(gap_entered.wait(), timeout=1)
+            # Queue attachment AFTER text bubble #2 is already sleeping in _wait_outbox_gap.
+            self.store.queue_progress('web-instant', 'reply', [media], 'onebot', start_index=2)
+            self.daemon.outbox_changed.set()
+            await asyncio.wait_for(attachment_sent.wait(), timeout=1)
+            self.assertEqual(sent, ['text', 'image'])
+            release_gap.set()
+            await asyncio.wait_for(worker, timeout=1)
+        finally:
+            release_gap.set()
+            worker.cancel()
+            await asyncio.gather(worker, return_exceptions=True)
+        self.assertEqual(sent, ['text', 'image', 'text'])
+
+    async def test_slow_attachment_upload_does_not_block_text_lane(self):
+        file_path = Path(self.daemon.config.database).parent / 'big.bin'
+        file_path.write_bytes(b'0' * 16)
+        media = {'segments': [{'type': 'file', 'data': {'file': str(file_path), 'name': 'big.bin'}}]}
+        self.store.begin_turn('web-upload', 'owner', [])
+        self.store.queue_progress('web-upload', 'reply', [media, '马上好'], 'onebot')
+        upload_started = asyncio.Event()
+        finish_upload = asyncio.Event()
+        text_sent = asyncio.Event()
+        stop = asyncio.Event()
+        sent = []
+
+        async def send(payload):
+            seg_type = payload['segments'][0]['type']
+            if seg_type == 'file':
+                upload_started.set()
+                await finish_upload.wait()
+            sent.append(seg_type)
+            if seg_type == 'text':
+                text_sent.set()
+            if len(sent) == 2:
+                stop.set()
+            return f'qq-{len(sent)}'
+
+        self.daemon.channel.send_message = send
+        worker = asyncio.create_task(self.daemon._outbox_worker(stop))
+        try:
+            await asyncio.wait_for(upload_started.wait(), timeout=1)
+            await asyncio.wait_for(text_sent.wait(), timeout=1)
+            self.assertEqual(sent, ['text'])
+            finish_upload.set()
+            await asyncio.wait_for(worker, timeout=1)
+        finally:
+            finish_upload.set()
+            worker.cancel()
+            await asyncio.gather(worker, return_exceptions=True)
+        self.assertEqual(sent, ['text', 'file'])
+
     async def test_emotion_uses_fixed_short_gap(self):
         image = Path(self.daemon.config.database).parent / 'happy.png'
         image.write_bytes(b'png')

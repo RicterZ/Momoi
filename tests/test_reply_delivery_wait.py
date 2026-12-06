@@ -92,13 +92,13 @@ def test_real_worker_media_receipt_reaches_planner(tmp_path, source):
                        and block.get('tool_use_id') == 'media-reply']
             result = json.loads(results[0]['content'])
             assert result['state'] == 'sent'
-            assert [item['kind'] for item in result['deliveries']] == ['text', 'image']
-            attachment = result['deliveries'][1]
+            assert [item['kind'] for item in result['deliveries']] == ['image', 'text']
+            attachment = result['deliveries'][0]
             assert attachment['state'] == 'sent'
             assert attachment['segment_types'] == ['image']
-            assert attachment['message_id'] == 'qq-2'
-            assert sent[1]['segments'] == media['segments']
-            assert result['bubbles'][1].startswith('[image:')
+            assert attachment['message_id'] == 'qq-1'
+            assert sent[0]['segments'] == media['segments']
+            assert result['bubbles'][0].startswith('[image:')
             observed.append(result)
             return ProviderResponse([], [])
         return ProviderResponse([{'type': 'tool_use', 'id': call.id, 'name': call.name,
@@ -223,6 +223,139 @@ def test_real_worker_partial_reply_steers_same_turn(tmp_path):
             stop.set()
             worker.cancel()
             await asyncio.gather(worker, return_exceptions=True)
+    try:
+        asyncio.run(run())
+    finally:
+        daemon.store.close()
+
+
+def test_reply_dispatches_attachment_before_replyer_finishes(tmp_path):
+    import json
+    from unittest.mock import patch
+    from momoi.runtime import MomoiDaemon
+    from momoi.models import ProviderResponse
+    from tests.support import config, install_scripted_replyer, reply_call, with_owner_recall
+
+    daemon = MomoiDaemon(config(str(tmp_path)))
+    install_scripted_replyer(daemon)
+    daemon.bubble_delivery.wait_reply = BubbleDelivery.wait_reply.__get__(daemon.bubble_delivery)
+    image = tmp_path / 'instant.png'
+    image.write_bytes(b'\x89PNG\r\n\x1a\n')
+    media = {'segments': [{'type': 'image', 'data': {'file': str(image)}}]}
+    sent = []
+    attachment_sent = asyncio.Event()
+    release_replyer = asyncio.Event()
+    observed = []
+    stop = asyncio.Event()
+    event = IncomingMessage('instant-req', 'instant-req', '发图', 1, 1, channel='onebot')
+
+    async def slow_generate(call, request, **kwargs):
+        await asyncio.wait_for(attachment_sent.wait(), timeout=2)
+        await release_replyer.wait()
+        return ['图发你啦']
+
+    daemon.tool_batch.replyer.generate = slow_generate
+
+    async def send(payload):
+        sent.append(payload)
+        if payload['segments'][0]['type'] == 'image':
+            attachment_sent.set()
+            release_replyer.set()
+        return f'qq-{len(sent)}'
+
+    async def complete(system, messages, tools, **kwargs):
+        results = [block for message in messages if isinstance(message.get('content'), list)
+                   for block in message['content'] if block.get('type') == 'tool_result'
+                   and block.get('tool_use_id') == 'instant-reply']
+        if results:
+            observed.append(json.loads(results[0]['content']))
+            return ProviderResponse([], [])
+        call = reply_call('instant-reply', bubbles=['图发你啦', media])
+        return ProviderResponse([{'type': 'tool_use', 'id': call.id, 'name': call.name,
+                                  'input': call.arguments}], [call])
+
+    async def run():
+        daemon.provider = with_owner_recall(SimpleNamespace(complete=complete))
+        daemon.store.add_event(event)
+        worker = asyncio.create_task(daemon._outbox_worker(stop))
+        try:
+            with patch.object(daemon.channel, 'send_message', side_effect=send), patch(
+                    'momoi.runtime.dispatch.delivery.random.uniform', return_value=0):
+                await asyncio.wait_for(daemon._complete_batch_turn([event], stop, 'instant-turn'), 3)
+            assert [payload['segments'][0]['type'] for payload in sent] == ['image', 'text']
+            assert observed[0]['state'] == 'sent'
+            assert [item['kind'] for item in observed[0]['deliveries']] == ['image', 'text']
+        finally:
+            release_replyer.set()
+            stop.set()
+            worker.cancel()
+            await asyncio.gather(worker, return_exceptions=True)
+
+    try:
+        asyncio.run(run())
+    finally:
+        daemon.store.close()
+
+
+def test_reply_reports_sent_attachment_when_replyer_fails(tmp_path):
+    import json
+    from unittest.mock import patch
+    from momoi.llm.errors import ProviderError
+    from momoi.runtime import MomoiDaemon
+    from momoi.models import ProviderResponse
+    from tests.support import config, install_scripted_replyer, reply_call, with_owner_recall
+
+    daemon = MomoiDaemon(config(str(tmp_path)))
+    install_scripted_replyer(daemon)
+    daemon.bubble_delivery.wait_reply = BubbleDelivery.wait_reply.__get__(daemon.bubble_delivery)
+    image = tmp_path / 'partial.png'
+    image.write_bytes(b'\x89PNG\r\n\x1a\n')
+    media = {'segments': [{'type': 'image', 'data': {'file': str(image)}}]}
+    sent = []
+    observed = []
+    stop = asyncio.Event()
+    event = IncomingMessage('partial-req', 'partial-req', '发图', 1, 1, channel='onebot')
+
+    async def failing_generate(call, request, **kwargs):
+        raise ProviderError('upstream down')
+
+    daemon.tool_batch.replyer.generate = failing_generate
+
+    async def send(payload):
+        sent.append(payload)
+        return f'qq-{len(sent)}'
+
+    async def complete(system, messages, tools, **kwargs):
+        results = [block for message in messages if isinstance(message.get('content'), list)
+                   for block in message['content'] if block.get('type') == 'tool_result'
+                   and block.get('tool_use_id') == 'partial-reply']
+        if results:
+            observed.append(json.loads(results[0]['content']))
+            return ProviderResponse([], [])
+        call = reply_call('partial-reply', bubbles=['图发你啦', media])
+        return ProviderResponse([{'type': 'tool_use', 'id': call.id, 'name': call.name,
+                                  'input': call.arguments}], [call])
+
+    async def run():
+        daemon.provider = with_owner_recall(SimpleNamespace(complete=complete))
+        daemon.store.add_event(event)
+        worker = asyncio.create_task(daemon._outbox_worker(stop))
+        try:
+            with patch.object(daemon.channel, 'send_message', side_effect=send):
+                await asyncio.wait_for(daemon._complete_batch_turn([event], stop, 'partial-turn'), 3)
+            assert len(sent) == 1
+            assert sent[0]['segments'][0]['type'] == 'image'
+            assert observed[0]['ok'] is False
+            assert observed[0]['error'] == 'replyer_provider_error'
+            assert len(observed[0]['deliveries']) == 1
+            assert observed[0]['deliveries'][0]['state'] == 'sent'
+            assert observed[0]['deliveries'][0]['kind'] == 'image'
+            assert '请勿重复发送附件' in observed[0]['message']
+        finally:
+            stop.set()
+            worker.cancel()
+            await asyncio.gather(worker, return_exceptions=True)
+
     try:
         asyncio.run(run())
     finally:
