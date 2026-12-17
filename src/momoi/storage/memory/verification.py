@@ -45,8 +45,12 @@ class MemoryVerificationStore:
         now = time.time() if now is None else now
         memories = self.memories.repository.inventory()
         topics = {}
+        tag_buckets = {}
         for memory in memories:
             topics.setdefault(_topic(memory), []).append(memory)
+            scope = memory['meta']['scope']
+            for tag in memory['meta'].get('tags', []):
+                tag_buckets.setdefault((scope, tag), []).append(memory)
         ranked = []
         for memory in memories:
             last_checked = self._db.execute(
@@ -58,7 +62,13 @@ class MemoryVerificationStore:
                     and last_evidence <= last_checked):
                 continue
             used = self._recent_use(memory, now)
-            related = [item for item in topics[_topic(memory)] if item['id'] != memory['id']]
+            related_map = {item['id']: item for item in topics[_topic(memory)] if item['id'] != memory['id']}
+            scope = memory['meta']['scope']
+            for tag in memory['meta'].get('tags', []):
+                for item in tag_buckets.get((scope, tag), ()):
+                    if item['id'] != memory['id'] and item['id'] not in related_map:
+                        related_map[item['id']] = item
+            related = list(related_map.values())[:12]
             if memory['kind'] in VOLATILE_KINDS:
                 tier = 0
             elif used and last_evidence < now - STALE_EVIDENCE_DAYS * DAY:

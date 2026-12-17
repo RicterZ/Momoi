@@ -90,17 +90,33 @@ class MemoryOperationWorkflow:
             async def execute_tool(call: ToolCall) -> dict[str, Any]:
                 nonlocal complete, completion, planned_arguments
                 if call.name == "memory_operation_search":
+                    if set(call.arguments) - {"query", "tags"} or not call.arguments:
+                        return {"ok": False, "error": "invalid_memory_operation_query"}
                     query = call.arguments.get("query")
-                    if (
-                        set(call.arguments) != {"query"}
-                        or not isinstance(query, str)
+                    raw_tags = call.arguments.get("tags")
+                    if query is not None and (
+                        not isinstance(query, str)
                         or not query.strip()
                         or len(query) > 240
                     ):
                         return {"ok": False, "error": "invalid_memory_operation_query"}
+                    validated_tags: list[str] = []
+                    if raw_tags is not None:
+                        if not isinstance(raw_tags, list) or not raw_tags or len(raw_tags) > 3:
+                            return {"ok": False, "error": "invalid_memory_operation_query"}
+                        try:
+                            validated_tags = self.memory.repository.tags.filters({"tags_any": raw_tags})["tags_any"]
+                        except ValueError:
+                            return {"ok": False, "error": "invalid_memory_operation_query"}
+                    if query is None and not validated_tags:
+                        return {"ok": False, "error": "invalid_memory_operation_query"}
                     previous_ids = set(context.snapshots)
                     try:
-                        await self.memory.writing.candidates.collect(context, [query])
+                        await self.memory.writing.candidates.collect(
+                            context,
+                            [query] if query is not None else [],
+                            tags=validated_tags or None,
+                        )
                     except CandidateBudgetExceeded as error:
                         return {"ok": False, "error": str(error)}
                     related = {key: row for key, row in context.snapshots.items() if key not in previous_ids}

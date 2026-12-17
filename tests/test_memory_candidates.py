@@ -215,3 +215,22 @@ def test_deleted_noise_never_enters_dense_pool_or_uses_candidate_budget(database
     assert ctx.retrieval_fallback == ''
     assert dense.call_args.kwargs['eligible_ids'] == {'coffee': frozenset({str(active)})}
     assert memory.index_source.eligible_ids() == {str(active)}
+
+
+def test_tag_bucket_collect_pulls_same_domain_memories_without_query(database):
+    memory = Memory(database, tags=TagCatalog({'home_living': '居住', 'leisure': '休闲'}))
+    beijing = memory.repository.write(
+        {'kind': 'profile', 'key': 'living_city', 'content': '用户目前居住在北京海淀。',
+         'activation': 'recall', 'expires_at': None, 'meta': {'tags': ['home_living'], 'scope': ''}},
+        [], {'event_id': 'seed:1', 'quote': '住在北京'}, [{'event_id': 'seed:1', 'quote': '住在北京'}], now=10,
+    )
+    game = memory.repository.write(
+        {'kind': 'preference', 'key': 'fav_game', 'content': '用户喜欢玩动作游戏。',
+         'activation': 'recall', 'expires_at': None, 'meta': {'tags': ['leisure'], 'scope': ''}},
+        [], {'event_id': 'seed:2', 'quote': '动作游戏'}, [{'event_id': 'seed:2', 'quote': '动作游戏'}], now=10,
+    )
+    ctx = PlanningContext([request(content='用户搬去上海了')], {'owner:new': '搬去上海了'}, {})
+    asyncio.run(memory.writing.candidates.collect(ctx, [], tags=['home_living']))
+    assert beijing in ctx.snapshots
+    assert game not in ctx.snapshots
+    assert ctx.retrieval_fallback == ''

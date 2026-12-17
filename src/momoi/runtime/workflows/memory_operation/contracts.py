@@ -165,7 +165,7 @@ MEMORY_OPERATION_FINISH_SPEC: dict[str, Any] = {
 }
 MEMORY_OPERATION_SEARCH_SPEC = {
     "name": "memory_operation_search",
-    "description": '当提供的记忆无法识别目标或相关重复项时，可选的只读查找。同时做语义与字面候选检索，覆盖各种 activation，并按请求 scope 限制范围。只返回本轮新加入的记录；candidate_ids 包含此前候选。空 memories 不代表没有匹配，不提供分页；需要时换查询。只检索当前有效版本，已删除和被替代的记录不参与。',
+    "description": '当提供的记忆无法识别目标或相关重复项时，可选的只读查找。支持按 query（语义与字面候选检索）或按 tags（直接拉取同主题分桶下的有效记忆，适合跨词冲突与去重核对）查找，覆盖各种 activation，并按请求 scope 限制范围。只返回本轮新加入的记录；candidate_ids 包含此前候选。空 memories 不代表没有匹配，不提供分页；需要时换查询或按 tags 查找。只检索当前有效版本，已删除和被替代的记录不参与。',
     "input_schema": {
         "type": "object",
         "properties": {
@@ -174,11 +174,25 @@ MEMORY_OPERATION_SEARCH_SPEC = {
                 "minLength": 1,
                 "maxLength": 240,
                 "description": (
-                    '填写待核对的事实或行为；也可用空格分隔的关键词做字面 OR 匹配。整段输入同时用于向量检索，中文长句不会自动分词；未启用向量时应使用短关键词。不要只搜 key 或拼接无关术语。'
+                    '可选。填写待核对的事实或行为；也可用空格分隔的关键词做字面 OR 匹配。整段输入同时用于向量检索，中文长句不会自动分词；未启用向量时应使用短关键词。不要只搜 key 或拼接无关术语。'
+                ),
+            },
+            "tags": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 3,
+                "uniqueItems": True,
+                "items": {"type": "string", "enum": sorted(MOMOI_MEMORY_TAGS.tags)},
+                "description": (
+                    '可选。按预定义主题标签拉取同桶有效记忆（标签间为 OR），用于核对同领域冲突或重复；可单独传入，也可与 query 组合缩小范围。目录：'
+                    + "; ".join(f"{key}: {value}" for key, value in MOMOI_MEMORY_TAGS.tags.items())
                 ),
             },
         },
-        "required": ["query"],
+        "anyOf": [
+            {"required": ["query"]},
+            {"required": ["tags"]},
+        ],
         "additionalProperties": False,
     },
 }

@@ -178,6 +178,26 @@ def test_review_hides_items_after_memory_changes(tmp_path):
     store.close()
 
 
+def test_verification_candidates_group_related_memories_by_shared_tags(tmp_path):
+    store = Store(tmp_path / 'db')
+    now = time.time() - 10 * DAY
+    src = {'event_id': 'ev:1', 'quote': 'q'}
+    first = store.memories.repository.write(
+        {'kind': 'profile', 'key': 'owner.diet.plan', 'content': '用户正在减肥，每日 1200 千卡。',
+         'activation': 'recall', 'expires_at': None, 'meta': {'tags': ['health', 'food_drink'], 'scope': ''}},
+        [], src, [src], now=now,
+    )
+    second = store.memories.repository.write(
+        {'kind': 'preference', 'key': 'food.avoid_sugar', 'content': '用户控糖不喝含糖饮料。',
+         'activation': 'recall', 'expires_at': None, 'meta': {'tags': ['food_drink'], 'scope': ''}},
+        [], src, [src], now=now,
+    )
+    candidates = {item['memory']['id']: item['related'] for item in store.memory_verification_candidates()}
+    assert any(rel['id'] == second for rel in candidates[first])
+    assert any(rel['id'] == first for rel in candidates[second])
+    store.close()
+
+
 def test_context_follows_topic_graph_from_evidence(tmp_path):
     store = Store(tmp_path / 'db')
     base = time.time() - 30 * DAY

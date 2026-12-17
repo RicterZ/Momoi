@@ -36,19 +36,31 @@ class WriteCandidates:
         self.repository = repository
         self.recall = recall
 
-    async def collect(self, context, expressions=None):
+    async def collect(self, context, expressions=None, *, tags=None):
         rows = self.repository.planning_rows()
-        queries = expressions or [str(request['content']) for request in context.requests]
+        tag_filter = list(dict.fromkeys(tags or ()))
+        if expressions is None:
+            queries = [str(request['content']) for request in context.requests]
+        else:
+            queries = list(expressions)
         if len(queries) > MAX_REQUESTS:
             raise CandidateBudgetExceeded('at most eight memory requests or searches per batch')
         by_id = {row['id']: row for row in rows}
         mandatory = {identifier: row for identifier, row in context.snapshots.items() if identifier in by_id}
+        scopes_all = {
+            r.get('scope', memory_scope(by_id[r['target_id']]) if r.get('target_id') in by_id else None)
+            for r in context.requests
+        }
         pools = {}
         for query in queries:
-            relevant_requests = context.requests if expressions else [r for r in context.requests if r['content'] == query]
+            relevant_requests = context.requests if expressions is not None else [r for r in context.requests if r['content'] == query]
             scopes = {r.get('scope', memory_scope(by_id[r['target_id']]) if r.get('target_id') in by_id else None)
                       for r in relevant_requests}
-            eligible = [row for row in rows if None in scopes or memory_scope(row) in scopes]
+            eligible = [
+                row for row in rows
+                if (None in scopes or memory_scope(row) in scopes)
+                and (not tag_filter or any(t in row['meta'].get('tags', []) for t in tag_filter))
+            ]
             pools[query] = frozenset(str(row['id']) for row in eligible)
             for row in eligible:
                 if (row['id'] in {r.get('target_id') for r in relevant_requests}
@@ -56,15 +68,23 @@ class WriteCandidates:
                     mandatory[row['id']] = deepcopy(row)
         check_budget(mandatory)
         dense = None
-        if self.recall is not None and self.recall.dense_recall is not None and rows:
+        if queries and self.recall is not None and self.recall.dense_recall is not None and rows:
             dense = await self.recall.dense_recall(
                 [MemoryRecallQuery(query) for query in queries], PER_REQUEST, eligible_ids=pools,
             )
-        fallback = getattr(dense, 'fallback_reason', '') if dense is not None else 'disabled'
+        fallback = getattr(dense, 'fallback_reason', '') if dense is not None else ('disabled' if queries else '')
         # Preserve a failed query across subsequent successful searches in this plan.
         if fallback and context.retrieval_fallback in ('', 'disabled', 'no_active_space', 'building_initial_space'):
             context.retrieval_fallback = fallback
         additions = []
+        if tag_filter and not queries:
+            bucket = [
+                row for row in rows
+                if (not scopes_all or None in scopes_all or memory_scope(row) in scopes_all)
+                and any(t in row['meta'].get('tags', []) for t in tag_filter)
+            ]
+            bucket.sort(key=lambda row: (row['updated_at'], row['id']), reverse=True)
+            additions.extend(bucket[: PER_REQUEST * 2])
         for query in queries:
             literal, semantic = [], []
             eligible_rows = [row for row in rows if str(row['id']) in pools[query]]
