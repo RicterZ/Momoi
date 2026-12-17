@@ -852,3 +852,121 @@ def test_large_evidence_batch_splits_without_losing_pending_turns(daemon):
         assert rows[0]["content"] == "原文" * 1000
         daemon.store.finish_current_state_batch(batch["source_turn_ids"], batch["turn_id"])
     assert pending_state_source(daemon.store) is None
+
+
+def test_maintenance_injects_related_recall_memories_and_allows_targeted_operation(daemon):
+    now = time.time()
+    seed_event = IncomingMessage("seed:trip", "seed", "用户目前正在东京出差。", now - 86400, now - 86400)
+    daemon.store.add_event(seed_event)
+    citation = {"event_id": seed_event.event_id, "quote": seed_event.text}
+    trip_id = daemon.store.memories.repository.write(
+        {
+            "kind": "cross_event_state",
+            "key": "tokyo_trip",
+            "content": "用户目前正在东京出差。",
+            "activation": "recall",
+            "expires_at": None,
+            "meta": {"tags": ["travel"], "triggers": [], "scope": ""},
+        },
+        [],
+        citation,
+        [citation],
+        now=now - 86400,
+    )
+    always_id = daemon.store.memories.repository.write(
+        {
+            "kind": "preference",
+            "key": "always_note",
+            "content": "出差时也保持简短称呼。",
+            "activation": "always",
+            "expires_at": None,
+            "meta": {"tags": [], "triggers": [], "scope": ""},
+        },
+        [],
+        citation,
+        [citation],
+        now=now - 86400,
+    )
+    ev = IncomingMessage("owner:trip-end", "source", "刚落地，终于出差回来了。", now, now)
+    daemon.store.add_event(ev)
+    stage(daemon.store)
+    with daemon.store._db:
+        daemon.store._db.execute(
+            "INSERT INTO messages(turn_id,role,content,created_at,source_event_ids_json) "
+            "VALUES ('source','user',?,?,?)",
+            (ev.text, now, json.dumps([ev.event_id])),
+        )
+    batch = daemon.store.claim_current_state_batch("source")
+    rounds = 0
+
+    async def complete(system, messages, request_tools, **kwargs):
+        nonlocal rounds
+        rounds += 1
+        if rounds == 1:
+            tail = _content_text(messages[-1]["content"])
+            assert "<related_memories>" in tail
+            assert f'id="{trip_id}"' in tail
+            assert "用户目前正在东京出差。" in tail
+            assert f'id="{always_id}"' not in tail
+            assert all("<related_memories>" not in str(m) for m in messages[:-1])
+            return response(
+                ToolCall(
+                    "op-forget",
+                    "memory_operation",
+                    {
+                        "type": "forget",
+                        "scope": "memory",
+                        "target_id": trip_id,
+                        "content": "用户出差已结束。",
+                        "evidence": "终于出差回来了。",
+                    },
+                )
+            )
+        return finish()
+
+    daemon.provider = SimpleNamespace(complete=complete, config=SimpleNamespace(api_format="anthropic"))
+    asyncio.run(daemon._run_current_state_task(batch))
+    op_batch_id = daemon.store.pending_memory_operation()
+    assert op_batch_id is not None
+    op_batch = daemon.store.claim_memory_operation(op_batch_id)
+    assert op_batch["operations"][0]["type"] == "forget"
+    assert op_batch["operations"][0]["target_id"] == trip_id
+
+
+def test_maintenance_omits_related_memories_for_unrelated_chitchat(daemon):
+    now = time.time()
+    seed_event = IncomingMessage("seed:cat", "seed", "用户养了一只叫咪咪的布偶猫。", now - 86400, now - 86400)
+    daemon.store.add_event(seed_event)
+    citation = {"event_id": seed_event.event_id, "quote": seed_event.text}
+    daemon.store.memories.repository.write(
+        {
+            "kind": "profile",
+            "key": "cat_mimi",
+            "content": "用户养了一只叫咪咪的布偶猫。",
+            "activation": "recall",
+            "expires_at": None,
+            "meta": {"tags": ["home_living"], "triggers": [], "scope": ""},
+        },
+        [],
+        citation,
+        [citation],
+        now=now - 86400,
+    )
+    ev = IncomingMessage("owner:wind", "source", "今天外面风好大。", now, now)
+    daemon.store.add_event(ev)
+    stage(daemon.store)
+    with daemon.store._db:
+        daemon.store._db.execute(
+            "INSERT INTO messages(turn_id,role,content,created_at,source_event_ids_json) "
+            "VALUES ('source','user',?,?,?)",
+            (ev.text, now, json.dumps([ev.event_id])),
+        )
+    batch = daemon.store.claim_current_state_batch("source")
+
+    async def complete(system, messages, request_tools, **kwargs):
+        tail = _content_text(messages[-1]["content"])
+        assert "<related_memories>" not in tail
+        return finish()
+
+    daemon.provider = SimpleNamespace(complete=complete, config=SimpleNamespace(api_format="anthropic"))
+    asyncio.run(daemon._run_current_state_task(batch))

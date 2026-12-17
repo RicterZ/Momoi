@@ -1,8 +1,10 @@
 """Bounded private candidates; similarity proposes comparisons, never mutations."""
 from copy import deepcopy
 from itertools import zip_longest
+import math
 import unicodedata
 
+from ..retrieval.bm25 import bm25_scores
 from ..retrieval.models import MemoryRecallQuery
 from ..retrieval.sparse import StringSearchBackend, search_expression
 from ..text import estimate_tokens
@@ -65,15 +67,21 @@ class WriteCandidates:
         additions = []
         for query in queries:
             literal, semantic = [], []
-            for row in rows:
-                if str(row['id']) not in pools[query]:
-                    continue
+            eligible_rows = [row for row in rows if str(row['id']) in pools[query]]
+            bm25 = (
+                bm25_scores(query, [f"{row['key']}\n{row['content']}" for row in eligible_rows])
+                if eligible_rows
+                else []
+            )
+            bm25_floor = min(1.5, 0.25 * math.log(1 + len(eligible_rows))) if eligible_rows else 1.5
+            for row, bm25_score in zip(eligible_rows, bm25):
                 match = search_expression(query, (row['key'], row['content']), StringSearchBackend())
                 hit = dense.memory.get(query, {}).get(('confirmed_memory', str(row['id']))) if dense else None
                 thresholds = dense.thresholds('confirmed_memory') if dense else None
                 cosine = hit.cosine if hit and thresholds and hit.cosine >= thresholds.support else 0.0
-                coverage = match.score if match else 0.0
-                if match:
+                bm25_hit = bm25_score > 0 and bm25_score >= bm25_floor
+                coverage = match.score if match else (bm25_score * 0.1 if bm25_hit else 0.0)
+                if match or bm25_hit:
                     literal.append((coverage, cosine, row['updated_at'], row['id'], row))
                 if cosine:
                     semantic.append((cosine, coverage, row['updated_at'], row['id'], row))

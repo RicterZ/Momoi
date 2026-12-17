@@ -188,7 +188,7 @@ MEMORY_TOOL_SPECS: list[dict[str, Any]] = [
             "properties": {
                 "type": {
                     "type": "string", "enum": ["add", "replace", "forget"],
-                    "description": '操作类型。持久化记忆支持 add/replace/forget（事实纠正用 replace，forget 仅用于明确要求删除）；current_state 仅支持 replace（原子替换值与 TTL）或 forget。',
+                    "description": '操作类型。持久化记忆支持 add/replace/forget（事实演变或纠正用 replace；forget 用于明确要求删除，或阶段性记忆已自然结束）；current_state 仅支持 replace（原子替换值与 TTL）或 forget。',
                 },
                 "content": {
                     "type": "string",

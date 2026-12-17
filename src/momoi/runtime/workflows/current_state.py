@@ -4,9 +4,13 @@ import asyncio
 import copy
 import json
 import logging
+import math
 from time import time
 from xml.sax.saxutils import escape, quoteattr
 
+from ...memory.retrieval.bm25 import bm25_scores
+from ...memory.retrieval.models import MemoryRecallQuery
+from ...memory.text import estimate_tokens
 from ...models import IncomingMessage, TurnDraft
 from ...observability.events import log_event
 from ...storage.memory.current_state import StateConflict
@@ -17,6 +21,9 @@ from ..turn_support import PROMPT_ROOT, live_prompt
 
 logger = logging.getLogger(__name__)
 PROMPT_PATH = PROMPT_ROOT.joinpath("current_state.md")
+_RELATED_MEMORY_LIMIT = 6
+_RELATED_MEMORY_TOKEN_BUDGET = 1200
+_RELATED_MEMORY_BM25_FLOOR = 1.0
 
 
 class CurrentStateWorkflow:
@@ -124,16 +131,31 @@ class CurrentStateWorkflow:
         turn_labels = {value: f"T-{index}" for index, value in enumerate(source_turn_ids, 1)}
         messages = copy.deepcopy(shared["messages"])
         evidence_rows = state_evidence_rows(self.store, rows.values())
-        injected = shared["memories"]
+        injected = dict(shared["memories"])
         events = self._source_turn_owner_events(source_turn_ids)
+        related_memories = await self._related_memories_for_maintenance(
+            events, exclude_ids=set(injected)
+        )
+        if related_memories:
+            injected.update(
+                self.memory.snapshots([int(row["id"]) for row in related_memories])
+            )
         # Snapshot the transcript before the tool loop mutates the live list;
         # a queued memory review must never capture this Turn's own tool rounds.
         draft = TurnDraft(memory_context=injected, memory_conversation=[*messages])
         labels = [turn_labels[value] for value in source_turn_ids]
         evidence = render_state_evidence(self.store, evidence_rows, turn_labels)
+        related_block = (
+            "\n\n<related_memories>\n"
+            + render_related_memories(self.store, related_memories)
+            + "\n</related_memories>"
+            if related_memories
+            else ""
+        )
         request = (
             render_pending_turns(labels)
-            + "\n\n<source_evidence>\n" + evidence + "\n</source_evidence>\n\n"
+            + "\n\n<source_evidence>\n" + evidence + "\n</source_evidence>"
+            + related_block + "\n\n"
             + latest
         )
         messages.append({"role": "user", "content": request})
@@ -182,6 +204,96 @@ class CurrentStateWorkflow:
         )
         if not complete:
             raise RuntimeError("state_maintenance_incomplete")
+
+    async def _related_memories_for_maintenance(
+        self,
+        events: list[IncomingMessage],
+        *,
+        exclude_ids: set[int],
+    ) -> list[dict[str, object]]:
+        """Pre-retrieve global recall memories related to maintained owner turns."""
+        texts = [
+            event.text.strip()
+            for event in events
+            if event.text.strip() and not event.delivery_context.get("channel_notice")
+        ]
+        if not texts:
+            return []
+        rows = [
+            row
+            for row in self.store.memories.repository.recall_rows(
+                now=time(), filters={"scope": ""}
+            )
+            if int(row["id"]) not in exclude_ids
+        ]
+        if not rows:
+            return []
+        by_id = {int(row["id"]): row for row in rows}
+        scores: dict[int, tuple[int, float]] = {}
+
+        # 1. Deterministic trigger matches.
+        for row in self.memory.triggered(
+            texts, limit=_RELATED_MEMORY_LIMIT, token_budget=_RELATED_MEMORY_TOKEN_BUDGET
+        ):
+            mid = int(row["id"])
+            if mid in by_id:
+                scores[mid] = (2, float(row.get("updated_at") or 0.0))
+
+        # 2. Dense semantic recall when embeddings are configured.
+        joined = "\n".join(texts)
+        dense_recall = getattr(self.memory.recall, "dense_recall", None)
+        if dense_recall is not None:
+            try:
+                query = MemoryRecallQuery(joined[:600])
+                eligible = {query.dense_expression: frozenset(str(mid) for mid in by_id)}
+                dense = await dense_recall([query], _RELATED_MEMORY_LIMIT * 2, eligible_ids=eligible)
+                thresholds = dense.thresholds("confirmed_memory") if dense is not None else None
+                hits = dense.memory.get(query.dense_expression, {}) if dense is not None else {}
+                for (doc_type, raw_id), hit in hits.items():
+                    if doc_type != "confirmed_memory":
+                        continue
+                    mid = int(raw_id)
+                    if mid not in by_id:
+                        continue
+                    if thresholds is not None and hit.cosine < thresholds.support:
+                        continue
+                    prev = scores.get(mid)
+                    candidate = (1, float(hit.cosine))
+                    if prev is None or candidate > prev:
+                        scores[mid] = candidate
+            except Exception:
+                logger.warning("current_state_related_dense_recall_failed", exc_info=True)
+
+        # 3. Character-bigram BM25 (handles Chinese & English without external segmenters).
+        corpus = [f"{row['key']}\n{row['content']}" for row in rows]
+        bm25 = bm25_scores(joined, corpus)
+        bm25_floor = min(_RELATED_MEMORY_BM25_FLOOR, 0.25 * math.log(1 + len(rows)))
+        for row, score in zip(rows, bm25):
+            if score <= 0 or score < bm25_floor:
+                continue
+            mid = int(row["id"])
+            prev = scores.get(mid)
+            candidate = (0, float(score))
+            if prev is None or candidate > prev:
+                scores[mid] = candidate
+
+        ordered = sorted(
+            scores.items(),
+            key=lambda item: (item[1][0], item[1][1], float(by_id[item[0]].get("updated_at") or 0.0), item[0]),
+            reverse=True,
+        )
+        selected: list[dict[str, object]] = []
+        budget = _RELATED_MEMORY_TOKEN_BUDGET
+        for mid, _ in ordered:
+            row = by_id[mid]
+            cost = 40 + estimate_tokens(str(row["content"]) + str(row["key"]))
+            if cost > budget:
+                continue
+            selected.append(row)
+            budget -= cost
+            if len(selected) >= _RELATED_MEMORY_LIMIT:
+                break
+        return selected
 
 
 def resolve_state_evidence(arguments, rows, labels):
@@ -263,4 +375,19 @@ def render_state_evidence(store, rows, labels):
             }
             attrs = " ".join(f"{key}={quoteattr(str(value))}" for key, value in attributes.items())
             parts.append(f'<source {attrs}>{escape(str(row.get("content") or ""))}</source>')
+    return "\n".join(parts)
+
+
+def render_related_memories(store, rows) -> str:
+    """Render pre-retrieved recall memories for lifecycle reconciliation."""
+    parts = []
+    for row in rows:
+        attributes = {
+            "id": str(row["id"]),
+            "kind": str(row["kind"]),
+            "key": str(row["key"]),
+            "updated_at": store.context_timestamp(float(row["updated_at"])),
+        }
+        attrs = " ".join(f"{key}={quoteattr(value)}" for key, value in attributes.items())
+        parts.append(f"<memory {attrs}>{escape(str(row['content']))}</memory>")
     return "\n".join(parts)
