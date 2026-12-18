@@ -16,8 +16,11 @@ _EPISODE_TIME_RANGE = next(s for s in MEMORY_TOOL_SPECS if s["name"] == "episode
 
 
 RECALL_SCOPE_CONTRACT = (
-    '至少提供一个查询或筛选条件；仅指定 kind/tags/scope 时只查记忆、不查 Episode；'
-    'tags/scope/kind 仅过滤记忆，time_range 仅过滤 Episode。普通搜索省略 tags；需要原文时用 episode_read。'
+    '至少提供一个查询或筛选条件；仅指定 kind/tags/scope 时只查记忆、按主题全量拉取（不受语义阈值过滤）、不查 Episode；'
+    'tags/scope/kind 仅过滤记忆，time_range 仅过滤 Episode。'
+    '重要：不要把 semantic 与 tags 混在同一次调用里——普通语义/话题检索请只传 semantic 并省略 tags；'
+    '需要拉取某领域偏好或隐含约束时，单独发一次只传 tags（省略 semantic 和 keyword）的 recall；'
+    '两者都需要时，在同一轮并行发起两次 recall。需要原文时用 episode_read。'
 )
 
 
@@ -56,7 +59,14 @@ RECALL_TOOL_SPEC: dict[str, Any] = {
                 "items": {"type": "string", "enum": sorted(MEMORY_KINDS)},
                 "description": "可选记忆性质白名单（OR）：profile 档案习惯，preference 偏好，relationship 关系约定，third_party 他人，practice 方法，world_knowledge 知识，self_insight 自我洞见，cross_event_state 跨事件状态。默认不限制；不影响 Episode。",
             },
-            "tags": copy.deepcopy(_MEMORY_FILTERS["properties"]["tags_any"]),
+            "tags": {
+                **copy.deepcopy(_MEMORY_FILTERS["properties"]["tags_any"]),
+                "description": (
+                    "仅用于单独按主题拉取领域偏好与隐含约束（此时请省略 semantic/keyword）；"
+                    "与 semantic 同传会变成硬过滤且仍受语义门槛限制，普通语义搜索请省略此字段。"
+                    + _MEMORY_FILTERS["properties"]["tags_any"]["description"]
+                ),
+            },
             "scope": copy.deepcopy(_MEMORY_FILTERS["properties"]["scope"]),
             "time_range": {
                 **copy.deepcopy(_EPISODE_TIME_RANGE),
