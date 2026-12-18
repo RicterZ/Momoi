@@ -5,7 +5,7 @@ import math
 
 from .candidates import CandidateBudgetExceeded, WriteCandidates, check_budget
 from .models import MemoryPlan, MemoryPlanner, PlanningContext, canonical_json
-from .validation import parse_decisions
+from .validation import decision_memories, parse_decisions
 from ..storage.records import memory_scope
 from ..metadata import validate_scope
 from ..storage.commits import MemoryCommits
@@ -85,21 +85,27 @@ class MemoryWritingService:
             if item['action'] == 'write':
                 if context.retrieval_fallback not in ('', 'disabled'):
                     raise ValueError('candidate recall failed; defer this request')
-                scope = memory_scope(item['memory'])
-                if any(memory_scope(context.snapshots[target]) != scope for target in item['target_ids']):
-                    raise ValueError('memory writes cannot move or merge across scopes')
-                if any('scope' in request and request['scope'] != scope for request in context.requests
-                       if request['id'] in item['operation_ids']):
-                    raise ValueError('memory write does not match request scope')
-        if any(item['action'] == 'write' and item['memory']['activation'] == 'always' for item in decisions):
+                for memory in decision_memories(item):
+                    scope = memory_scope(memory)
+                    if any(memory_scope(context.snapshots[target]) != scope for target in item['target_ids']):
+                        raise ValueError('memory writes cannot move or merge across scopes')
+                    if any('scope' in request and request['scope'] != scope for request in context.requests
+                           if request['id'] in item['operation_ids']):
+                        raise ValueError('memory write does not match request scope')
+        always_writes = [
+            memory
+            for item in decisions
+            if item['action'] == 'write'
+            for memory in decision_memories(item)
+            if memory['activation'] == 'always'
+        ]
+        if always_writes:
             demoted = {identifier for item in decisions for identifier in item.get('demote_ids', [])}
             removed = {identifier for item in decisions if item['action'] in {'write', 'forget'}
                        for identifier in item['target_ids']}
             rows = [row for row in self.repository.rows('always') if row['id'] not in demoted | removed]
             next_id = self.database.execute('SELECT COALESCE(MAX(id),0)+1 FROM memories').fetchone()[0]
-            rows.extend({**item['memory'], 'id': next_id + index}
-                        for index, item in enumerate(decisions)
-                        if item['action'] == 'write' and item['memory']['activation'] == 'always')
+            rows.extend({**memory, 'id': next_id + index} for index, memory in enumerate(always_writes))
             self.repository.check_always_budget(rows)
         return MemoryPlan(canonical_json({
             'version': 4, 'requests': context.requests, 'evidence': context.evidence,
@@ -194,8 +200,15 @@ class MemoryWritingService:
                             self.repository.forget(current[identifier], source, now=now)
                         result['memory_ids'] = list(targets)
                     else:
-                        identifier = self.repository.write(decision['memory'], targets, source, evidence, now=now)
-                        result['memory_ids'] = [identifier]
+                        writes = decision_memories(decision)
+                        written_ids = []
+                        for index, memory in enumerate(writes):
+                            written_ids.append(
+                                self.repository.write(
+                                    memory, targets if index == 0 else [], source, evidence, now=now
+                                )
+                            )
+                        result['memory_ids'] = written_ids
                 results.append(result)
             result = {'operation_id': operation_id, 'decisions': results}
             self.commits.record(operation_id, input_hash, result, now)

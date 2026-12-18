@@ -36,7 +36,11 @@ _MEMORY = {
         },
         "key": {"type": "string", "pattern": "^[a-z0-9][a-z0-9_.-]{0,199}$"},
         "content": {"type": "string", "minLength": 1, "maxLength": 2000, "description": "只写事实或规则及必要条件；不附证据、记录日期或审阅经过，保留事实本身必要的日期。"},
-        "activation": {"type": "string", "enum": sorted(MEMORY_ACTIVATIONS)},
+        "activation": {
+            "type": "string",
+            "enum": sorted(MEMORY_ACTIVATIONS),
+            "description": "按最终结论的实际适用面重新判定，更新旧记忆时不机械沿用旧值：scoped 仅用于指定工作流 scope；recall 用于特定话题检索；always 用于跨所有话题都持续影响理解与判断的全局约束或核心生活背景（严控数量，不因单一话题重要就常驻）。",
+        },
         "meta": {
             "type": "object",
             "properties": {
@@ -110,14 +114,25 @@ MEMORY_OPERATION_FINISH_SPEC: dict[str, Any] = {
                             "items": {"type": "integer", "minimum": 1},
                             "description": "写入 always 超预算时，同批降为 recall 的当前 always ID；保留正文和证据。"},
                         "memory": _MEMORY,
+                        "memories": {
+                            "type": "array",
+                            "minItems": 2,
+                            "maxItems": 4,
+                            "items": _MEMORY,
+                            "description": "当更新/演进需要把一条混装旧记忆按不同激活级别（如全局 always 背景 + 特定话题 recall 子事项）或独立事实拆分为多条时使用（与 memory 二选一），共同原子替代 target_ids。",
+                        },
                         "meta": _MEMORY["properties"]["meta"],
                         "evidence": _EVIDENCE,
                     },
                     "required": ["operation_ids", "action", "reason"],
                     "oneOf": [
                         {
-                            "properties": {"action": {"enum": ["write"]}, "meta": False},
+                            "properties": {"action": {"enum": ["write"]}, "meta": False, "memories": False},
                             "required": ["target_ids", "memory", "evidence"],
+                        },
+                        {
+                            "properties": {"action": {"enum": ["write"]}, "meta": False, "memory": False},
+                            "required": ["target_ids", "memories", "evidence"],
                         },
                         {
                             "properties": {
@@ -125,6 +140,7 @@ MEMORY_OPERATION_FINISH_SPEC: dict[str, Any] = {
                                 "meta": False,
                                 "target_ids": {"minItems": 1},
                                 "memory": False,
+                                "memories": False,
                             },
                             "required": ["target_ids", "evidence"],
                         },
@@ -134,6 +150,7 @@ MEMORY_OPERATION_FINISH_SPEC: dict[str, Any] = {
                                 "meta": False,
                                 "target_ids": False,
                                 "memory": False,
+                                "memories": False,
                                 "evidence": False,
                             }
                         },
@@ -142,6 +159,7 @@ MEMORY_OPERATION_FINISH_SPEC: dict[str, Any] = {
                                 "action": {"enum": ["noop"]},
                                 "target_ids": {"minItems": 1},
                                 "memory": False,
+                                "memories": False,
                                 "meta": False,
                             },
                             "required": ["target_ids", "evidence"],
@@ -151,6 +169,7 @@ MEMORY_OPERATION_FINISH_SPEC: dict[str, Any] = {
                                 "action": {"enum": ["metadata"]},
                                 "target_ids": {"minItems": 1},
                                 "memory": False,
+                                "memories": False,
                             },
                             "required": ["target_ids", "meta", "evidence"],
                         },

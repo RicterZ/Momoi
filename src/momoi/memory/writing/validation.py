@@ -6,6 +6,15 @@ from ..metadata import PRACTICE_META_FIELDS, TagCatalog
 from ..storage.records import MEMORY_ACTIVATIONS, MEMORY_KINDS
 
 
+def decision_memories(item: dict[str, Any]) -> list[dict[str, Any]]:
+    """Return the written memory objects for a write decision (single or split)."""
+    if "memory" in item:
+        return [item["memory"]]
+    if "memories" in item:
+        return list(item["memories"])
+    return []
+
+
 def parse_decisions(
     arguments: dict[str, Any],
     operations: list[dict[str, Any]],
@@ -30,7 +39,12 @@ def parse_decisions(
         action = item.get("action")
         expected = {"operation_ids", "action", "reason"}
         if action == "write":
-            expected |= {"target_ids", "memory", "evidence"}
+            if "memory" in item and "memories" in item:
+                raise ValueError("write accepts either memory or memories, not both")
+            if "memories" in item:
+                expected |= {"target_ids", "memories", "evidence"}
+            else:
+                expected |= {"target_ids", "memory", "evidence"}
         elif action == "metadata":
             expected |= {"target_ids", "meta", "evidence"}
         elif action == "forget" or (action == "noop" and ({"target_ids", "evidence"} & set(item))):
@@ -109,42 +123,54 @@ def parse_decisions(
                 raise ValueError("metadata cannot change memory scope")
         if action != "write":
             continue
-        memory = item["memory"]
-        if not isinstance(memory, dict) or set(memory) - {"meta"} != {
-            "kind",
-            "key",
-            "content",
-            "activation",
-            "expires_at",
-        }:
-            raise ValueError("write requires complete memory fields")
-        if "meta" in memory:
-            tags.validate(memory["meta"])
-        validate_practice_review(memory["kind"], memory.get("meta", {}), evidence)
-        if (
-            memory["kind"] not in MEMORY_KINDS
-            or memory["activation"] not in MEMORY_ACTIVATIONS
-        ):
-            raise ValueError("invalid memory kind or activation")
-        if not isinstance(memory["key"], str) or not re.fullmatch(
-            r"[a-z0-9][a-z0-9_.-]{0,199}", memory["key"]
-        ):
-            raise ValueError("invalid memory key")
-        scope = tags.validate(memory.get("meta", {}))["scope"]
-        if (memory["activation"] == "scoped") != bool(scope):
-            raise ValueError("scoped memory requires meta.scope; global memory requires empty scope")
-        key = (scope, memory["kind"], memory["key"])
-        if key in keys - target_keys:
-            raise ValueError("combine writes to the same kind/key")
-        keys.add(key)
-        if (
-            not isinstance(memory["content"], str)
-            or not memory["content"].strip()
-            or len(memory["content"]) > 2000
-        ):
-            raise ValueError("invalid memory content")
-        if memory["expires_at"] is not None:
-            raise ValueError("memories do not expire; temporary state belongs to current state")
+        if "memories" in item:
+            memories_to_write = item["memories"]
+            if (
+                not isinstance(memories_to_write, list)
+                or len(memories_to_write) < 2
+                or len(memories_to_write) > 4
+            ):
+                raise ValueError("memories must be an array of 2 to 4 memory objects")
+        else:
+            memories_to_write = [item["memory"]]
+        batch_keys: set[tuple[str, str, str]] = set()
+        for memory in memories_to_write:
+            if not isinstance(memory, dict) or set(memory) - {"meta"} != {
+                "kind",
+                "key",
+                "content",
+                "activation",
+                "expires_at",
+            }:
+                raise ValueError("write requires complete memory fields")
+            if "meta" in memory:
+                tags.validate(memory["meta"])
+            validate_practice_review(memory["kind"], memory.get("meta", {}), evidence)
+            if (
+                memory["kind"] not in MEMORY_KINDS
+                or memory["activation"] not in MEMORY_ACTIVATIONS
+            ):
+                raise ValueError("invalid memory kind or activation")
+            if not isinstance(memory["key"], str) or not re.fullmatch(
+                r"[a-z0-9][a-z0-9_.-]{0,199}", memory["key"]
+            ):
+                raise ValueError("invalid memory key")
+            scope = tags.validate(memory.get("meta", {}))["scope"]
+            if (memory["activation"] == "scoped") != bool(scope):
+                raise ValueError("scoped memory requires meta.scope; global memory requires empty scope")
+            key = (scope, memory["kind"], memory["key"])
+            if key in batch_keys or key in keys - target_keys:
+                raise ValueError("combine writes to the same kind/key")
+            batch_keys.add(key)
+            keys.add(key)
+            if (
+                not isinstance(memory["content"], str)
+                or not memory["content"].strip()
+                or len(memory["content"]) > 2000
+            ):
+                raise ValueError("invalid memory content")
+            if memory["expires_at"] is not None:
+                raise ValueError("memories do not expire; temporary state belongs to current state")
     demoted = set()
     for item in arguments["decisions"]:
         ids = item.get("demote_ids", [])
@@ -153,7 +179,7 @@ def parse_decisions(
                 or len(ids) != len(set(ids)) or demoted.intersection(ids)
                 or modified.intersection(ids)):
             raise ValueError("demote_ids must identify distinct, unmodified current always memories")
-        if ids and item["memory"]["activation"] != "always":
+        if ids and not any(m["activation"] == "always" for m in decision_memories(item)):
             raise ValueError("demote_ids requires an always write")
         demoted.update(ids)
     if resolved != set(requests):

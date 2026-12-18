@@ -231,8 +231,10 @@ class MemoryOperationStore:
         allowed = {"", "heartbeat", "webhook", "worker"}
         allowed.update("goal:" + row[0] for row in self._db.execute("SELECT id FROM goals"))
         scopes = [request["scope"] for request in requests if "scope" in request]
-        scopes.extend(item.get("memory", {}).get("meta", {}).get("scope", "")
-                      for item in decisions if isinstance(item, dict) and item.get("action") == "write")
+        for item in decisions:
+            if isinstance(item, dict) and item.get("action") == "write":
+                written = [item["memory"]] if "memory" in item else list(item.get("memories") or [])
+                scopes.extend(mem.get("meta", {}).get("scope", "") for mem in written if isinstance(mem, dict))
         if any(not isinstance(scope, str) or scope not in allowed for scope in scopes):
             raise ValueError("memory scope must identify a supplied Momoi workflow")
 

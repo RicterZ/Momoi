@@ -326,3 +326,49 @@ def test_metadata_plans_reject_invalid_changes_atomically(database, memory, bad)
             memory.writing.review(ctx, {'decisions': [command]})
     assert database.execute('SELECT count(*) FROM memory_commits').fetchone()[0] == 0
     assert database.execute('SELECT count(*) FROM memory_evidence').fetchone()[0] == 1
+
+
+def test_split_write_atomically_replaces_target_with_always_and_recall(database, memory):
+    old = write(memory.repository, key='shanghai_bundle', text='准备搬去上海，仓鼠安置未定')
+    split_decision = {
+        'operation_ids': ['op'],
+        'action': 'write',
+        'reason': '将全局长期背景升级为 always，局部子事项保留为 recall',
+        'target_ids': [old],
+        'memories': [
+            {'kind': 'cross_event_state', 'key': 'owner.shanghai_work', 'content': '已在上海长期工作，长时间不在重庆的家',
+             'activation': 'always', 'expires_at': None, 'meta': {'tags': ['food_drink']}},
+            {'kind': 'cross_event_state', 'key': 'shanghai_bundle', 'content': '家里仓鼠安置方案尚未确定',
+             'activation': 'recall', 'expires_at': None, 'meta': {'tags': ['food_drink']}},
+        ],
+        'evidence': [{'event_id': 'owner:new', 'quote': '喜欢无糖咖啡'}],
+    }
+    reviewed = plan(memory, [split_decision], [old])
+    result = memory.apply(reviewed, operation_id='split-1')
+    ids = result['decisions'][0]['memory_ids']
+    assert len(ids) == 2
+    assert memory.snapshots([old]) == {}
+    active = memory.snapshots(ids)
+    assert {row['activation'] for row in active.values()} == {'always', 'recall'}
+    assert memory.apply(reviewed, operation_id='split-1') == result
+
+
+@pytest.mark.parametrize('bad', ['both_fields', 'too_few', 'duplicate_keys'])
+def test_split_write_rejects_malformed_memories(memory, bad):
+    old = write(memory.repository, key='shanghai_bundle', text='旧记忆')
+    ctx = context(memory, [old])
+    mem_a = {'kind': 'preference', 'key': 'a', 'content': '结论 A', 'activation': 'always', 'expires_at': None, 'meta': {'tags': []}}
+    mem_b = {'kind': 'preference', 'key': 'b', 'content': '结论 B', 'activation': 'recall', 'expires_at': None, 'meta': {'tags': []}}
+    command = {
+        'operation_ids': ['op'], 'action': 'write', 'reason': '拆分',
+        'target_ids': [old], 'evidence': [{'event_id': 'owner:new', 'quote': '喜欢无糖咖啡'}],
+    }
+    if bad == 'both_fields':
+        command['memory'] = mem_a
+        command['memories'] = [mem_a, mem_b]
+    elif bad == 'too_few':
+        command['memories'] = [mem_a]
+    else:
+        command['memories'] = [mem_a, {**mem_b, 'key': 'a'}]
+    with pytest.raises(ValueError):
+        memory.writing.review(ctx, {'decisions': [command]})
