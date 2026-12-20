@@ -1308,23 +1308,6 @@ function Reflections({ refreshKey, token, routeParam }) {
             <ReflectionSummary item={item} token={token} onSaved={(summary) => {
               setItems((rows) => rows.map((row) => row.id === item.id ? { ...row, summary } : row));
             }} />
-            {!!item.memories?.length && (
-              <div className="reflection-snapshot">
-                <div className="memory-list">
-                  {item.memories.map((memory) => (
-                    <div className="memory" key={`${memory.kind}:${memory.key}`}>
-                      <div className="memory-head">
-                        <span className="memory-kind">
-                          {memoryKindLabel(memory.kind)}
-                        </span>
-                        <MemoryTriggerTags triggers={memory.triggers} />
-                      </div>
-                      <p>{memory.content}</p>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
           </article>
         ))}
       </section>
@@ -1434,7 +1417,7 @@ function MemoryInventory({ candidateMode = false, items, token, onMutated, activ
       message: demoting
         ? "降级后不再每轮常驻注入上下文，仅在相关话题触发或召回时使用。"
         : "升级后将在每轮对话中常驻注入上下文（受常驻记忆 token 预算限制）。",
-      confirmLabel: demoting ? "降级为召回" : "升级为长期",
+      confirmLabel: demoting ? "降级" : "升级",
       cancelLabel: "取消",
     });
     if (!ok) return;
@@ -1631,7 +1614,7 @@ function MemoryInventory({ candidateMode = false, items, token, onMutated, activ
                             disabled={busyId === item.identity}
                             onClick={() => toggleActivation(item)}
                           >
-                            {item.activation === "always" ? "降级为召回" : "升级为长期"}
+                            {item.activation === "always" ? "降级" : "升级"}
                           </button>
                         )}
                         <button
