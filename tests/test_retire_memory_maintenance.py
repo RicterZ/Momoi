@@ -25,6 +25,14 @@ def test_upgrade_cancels_pending_maintenance_and_preserves_history(tmp_path):
 
 
 def test_retired_config_stage_is_removed_without_touching_other_settings():
-    raw = {'thinking': {'stages': {'memory_maintenance': 'low', 'owner': 'high'}}}
+    raw = {
+        'thinking': {
+            'stages': {
+                'memory_maintenance': 'low',
+                'weekly_reflection': 'medium',
+                'owner': 'high',
+            }
+        }
+    }
     remove_retired_thinking_stages(raw)
     assert raw == {'thinking': {'stages': {'owner': 'high'}}}
