@@ -238,21 +238,18 @@ def test_stale_relation_edges_are_ignored(tmp_path):
     store.close()
 
 
-def test_weekly_commit_queues_verification_and_workflow_completes(tmp_path):
-    from tests.test_weekly_reflection_storage import seed, stamp
+def test_weekly_verification_schedules_independently_and_completes(tmp_path):
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
     daemon = MomoiDaemon(replace(config(str(tmp_path)), timezone='Asia/Shanghai', reflection=ENABLED))
     store = daemon.store
     remember(store, 'drink', '用户喜欢喝冰美式。')
-    seed(store, '2026-10-08')
-    now = stamp('2026-10-12T05:00:00')
-    store.claim_due_weekly_reflection(ENABLED, now)
-    assert store.claim_due_memory_verification(ENABLED, now) is None
-    store.begin_turn('weekly', 'weekly_reflection', [])
-    store.commit_weekly_reflection('2026-10-12', 'weekly', {'summary': '无', 'findings': []})
+    now = datetime.fromisoformat('2026-10-12T05:00:00').replace(tzinfo=ZoneInfo('Asia/Shanghai')).timestamp()
     assert store.claim_due_memory_verification(ReflectionConfig(), now) is None
-    assert store.next_memory_verification_due_at(ENABLED) is not None
+    assert store.next_memory_verification_due_at(ENABLED, now) is not None
     run = store.claim_due_memory_verification(ENABLED, now)
-    assert run['state'] == 'running'
+    assert run is not None and run['state'] == 'running' and run['period_end'] == '2026-10-12'
 
     async def fail(*args, **kwargs):
         raise RuntimeError('provider failed')
@@ -308,7 +305,6 @@ def test_scheduler_enqueues_and_owner_stop_releases(tmp_path):
             stop.set()
             return {'period_end': '2026-10-12'}
         with patch.object(daemon.store, 'claim_due_reflection', return_value=None), \
-             patch.object(daemon.store, 'claim_due_weekly_reflection', return_value=None), \
              patch.object(daemon.store, 'claim_due_memory_verification', side_effect=claim):
             await daemon._scheduler_worker(stop)
         job = daemon.autonomous.get_nowait()

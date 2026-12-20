@@ -39,8 +39,8 @@ TURN_HARNESS_SPECS = {
                         required_before_end=frozenset({"goal_review"})),
         TurnHarnessSpec("subagent", None, "subagent_finish", terminal_alone=False),
         TurnHarnessSpec("reflection", None, "reflection_finish"),
-        TurnHarnessSpec("weekly_reflection", None, "weekly_reflection_finish",
-                        permitted_tools=frozenset({"weekly_reflection_finish"})),
+        TurnHarnessSpec("episode_memory_maintenance", None, "episode_memory_maintenance_finish",
+                        permitted_tools=frozenset({"episode_memory_maintenance_finish"})),
         TurnHarnessSpec("worker_review", None, "worker_review_finish",
                         permitted_tools=frozenset({"worker_review_finish"})),
         TurnHarnessSpec("memory_verification", None, "memory_verification_finish",
@@ -52,7 +52,7 @@ TURN_HARNESS_SPECS = {
                         permitted_tools=frozenset({"recall", "episode_relation_finish"}),
                         required_before_end=frozenset({"recall"})),
         TurnHarnessSpec("current_state_maintenance", None, "current_state_finish",
-                        permitted_tools=frozenset({"recall", "current_state_finish", "memory_operation"})),
+                        permitted_tools=frozenset({"recall", "current_state_finish"})),
     )
 }
 

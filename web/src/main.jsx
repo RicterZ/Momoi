@@ -1440,13 +1440,13 @@ function MemoryInventory({ candidateMode = false, items, token, onMutated, activ
   return (
     <>
       <section className="section-tools memory-toolbar">
-        <p>{visible.length} / {items.length} 条记忆{candidateMode && " · 2 次起观察，5 次起待准入，最多累计一个月"}</p>
+        <p>{visible.length} / {items.length} 条记忆{candidateMode && " · Worker 执行复盘提炼的方法候选，审核后写入 Worker 领域记忆"}</p>
         <div className="memory-filters">
           <input className="dash-input" type="search" aria-label="搜索记忆" value={query} placeholder="内容、触发词或标签"
             onChange={(event) => setQuery(event.target.value)} />
         </div>
         <div className="dash-tabs" role="tablist" aria-label="记忆筛选">
-          {[...Object.entries(activationLabels), ["reflection", "复盘"]].map(
+          {[...Object.entries(activationLabels), ["reflection", "Worker 经验"]].map(
             ([value, label]) => (
               <button
                 type="button"
@@ -1511,6 +1511,11 @@ function MemoryInventory({ candidateMode = false, items, token, onMutated, activ
                       <span className="status">
                         {candidateMode ? `${item.count} 次独立观察${item.status === "blocked" ? " · 存在冲突" : ""}` : labels[item.activation] || item.activation}
                       </span>
+                      {!candidateMode && item.activation === "recall" && item.skip_reinforcements?.count > 0 && (
+                        <span className="status" title="话题维护中命中已有记忆跳过改写的独立话题计数">
+                          命中 {item.skip_reinforcements.count} 话题
+                        </span>
+                      )}
                       {!candidateMode && !!item.meta?.tags?.length && <>
                         <span className="memory-tag-divider" aria-hidden="true">//</span>
                         <div className="memory-chips" aria-label="主题标签">

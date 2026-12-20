@@ -414,6 +414,7 @@ class EpisodeAnnealingStore:
             )
         ):
             raise ValueError("invalid episode outcomes")
+        now = time.time()
         with self._db:
             cursor = self._db.execute(
                 """UPDATE conversation_episodes
@@ -447,7 +448,7 @@ class EpisodeAnnealingStore:
                     json.dumps(recall_cues, ensure_ascii=False),
                     json.dumps(triggers, ensure_ascii=False),
                     through_ordinal,
-                    time.time(),
+                    now,
                     episode_id,
                     through_ordinal,
                 ),
@@ -455,6 +456,7 @@ class EpisodeAnnealingStore:
             if cursor.rowcount != 1:
                 raise ValueError("claimed episode summary was not found")
             self._reindex_episode_terms(episode_id)
+            self.enqueue_episode_memory_maintenance(episode_id, through_ordinal, now=now)
         return narrative_summary
 
     def release_episode_annealing(

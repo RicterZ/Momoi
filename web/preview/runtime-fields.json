@@ -161,9 +161,9 @@
             "advanced": false,
             "description": "空字符串表示跟随模型；off 表示关闭思考；low / medium / high / xhigh / max 表示该阶段的思考强度，原样交给服务端处理。"
           },
-          "weekly_reflection": {
+          "episode_memory_maintenance": {
             "type": "string",
-            "label": "每周观察盘点",
+            "label": "话题记忆维护",
             "enum": [
               "",
               "off",

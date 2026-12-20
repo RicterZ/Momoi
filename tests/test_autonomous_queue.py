@@ -32,7 +32,7 @@ class AutonomousQueueTests(unittest.IsolatedAsyncioTestCase):
             )
             daemon.autonomous.put_nowait(AutonomousJob.heartbeat())
             daemon.autonomous.put_nowait(
-                AutonomousJob("weekly_reflection", "2030-01-07")
+                AutonomousJob.episode_memory_maintenance()
             )
             daemon.autonomous.put_nowait(AutonomousJob.reflection("2030-01-01"))
             daemon.autonomous.put_nowait(AutonomousJob.goal("goal-1"))
@@ -46,7 +46,7 @@ class AutonomousQueueTests(unittest.IsolatedAsyncioTestCase):
             )
             self.assertEqual(
                 await daemon._next_work(),
-                ("goal", AutonomousJob("weekly_reflection", "2030-01-07")),
+                ("goal", AutonomousJob.episode_memory_maintenance()),
             )
             self.assertEqual(
                 await daemon._next_work(), ("goal", AutonomousJob.heartbeat())

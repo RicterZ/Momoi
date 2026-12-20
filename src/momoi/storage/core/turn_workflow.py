@@ -22,6 +22,7 @@ TurnWorkflowKind = Literal[
     "episode_consolidate",
     "episode_anneal",
     "episode_relation",
+    "episode_memory_maintenance",
     "current_state_maintenance",
 ]
 
@@ -45,6 +46,7 @@ TURN_WORKFLOW_KINDS = frozenset(
         "episode_consolidate",
         "episode_anneal",
         "episode_relation",
+        "episode_memory_maintenance",
         "current_state_maintenance",
     }
 )

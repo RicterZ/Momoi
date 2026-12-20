@@ -1,6 +1,7 @@
 """Weekly verification of confirmed memories; results only become review items."""
 import json
 import time
+from datetime import datetime, timedelta
 
 DAY = 86400
 VERIFICATION_LIMIT = 15
@@ -175,8 +176,18 @@ class MemoryVerificationStore:
         row = self._db.execute('SELECT * FROM memory_verification_runs WHERE period_end=?', (period_end,)).fetchone()
         return dict(row) if row else None
 
+    def _weekly_verification_slot(self, now, config):
+        local = datetime.fromtimestamp(now, self._timezone)
+        hour, minute = map(int, config.at.split(":"))
+        scheduled = (local - timedelta(days=local.weekday())).replace(
+            hour=hour, minute=minute, second=0, microsecond=0,
+        ) + timedelta(hours=1)
+        if scheduled.timestamp() > now:
+            scheduled -= timedelta(days=7)
+        return scheduled
+
     def _queue_memory_verification(self, period_end, now):
-        """Caller owns the weekly reflection transaction."""
+        """Queue a pending verification run for period_end if not already recorded."""
         self._db.execute(
             "INSERT OR IGNORE INTO memory_verification_runs(period_end,state,created_at) VALUES (?,'pending',?)",
             (period_end, now),
@@ -186,15 +197,29 @@ class MemoryVerificationStore:
         if not config.enabled:
             return None
         now = time.time() if now is None else now
+        scheduled = self._weekly_verification_slot(now, config)
+        weekly_end = (scheduled - timedelta(hours=1)).date().isoformat()
         with self.transaction():
-            if self._db.execute("SELECT 1 FROM memory_verification_runs WHERE state='running'").fetchone():
+            if self._db.execute(
+                "SELECT 1 FROM memory_verification_runs WHERE state='running' OR (state='pending' AND COALESCE(retry_at,0)>?)",
+                (now,),
+            ).fetchone():
                 return None
             row = self._db.execute(
                 "SELECT period_end, input_json FROM memory_verification_runs WHERE state='pending' "
                 "AND COALESCE(retry_at,0)<=? ORDER BY period_end LIMIT 1", (now,),
             ).fetchone()
             if row is None:
-                return None
+                if self.memory_verification_run(weekly_end) is not None:
+                    return None
+                self.generate_memory_activation_suggestions(now=now)
+                self._queue_memory_verification(weekly_end, now)
+                row = self._db.execute(
+                    "SELECT period_end, input_json FROM memory_verification_runs WHERE period_end=? AND state='pending'",
+                    (weekly_end,),
+                ).fetchone()
+                if row is None:
+                    return None
             source = row['input_json'] or json.dumps(
                 self.memory_verification_source(row['period_end'], now=now), ensure_ascii=False)
             self._db.execute(
@@ -203,12 +228,22 @@ class MemoryVerificationStore:
             )
         return self.memory_verification_run(row['period_end'])
 
-    def next_memory_verification_due_at(self, config):
+    def next_memory_verification_due_at(self, config, now=None):
         if not config.enabled:
             return None
-        return self._db.execute(
+        now = time.time() if now is None else now
+        pending = self._db.execute(
             "SELECT MIN(COALESCE(retry_at, created_at)) FROM memory_verification_runs WHERE state='pending'",
         ).fetchone()[0]
+        scheduled = self._weekly_verification_slot(now, config)
+        weekly_end = (scheduled - timedelta(hours=1)).date().isoformat()
+        row = self.memory_verification_run(weekly_end)
+        if row is None:
+            return min(scheduled.timestamp(), pending) if pending is not None else scheduled.timestamp()
+        if row['state'] in ('pending', 'running'):
+            return pending
+        next_at = (scheduled + timedelta(days=7)).timestamp()
+        return min(next_at, pending) if pending is not None else next_at
 
     def release_memory_verification(self, period_end, error, delay_seconds=900):
         with self.transaction():

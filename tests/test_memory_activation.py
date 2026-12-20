@@ -162,14 +162,50 @@ def test_approve_reject_stale_suggestions_and_budget_failure(store):
         store.review_memory_activation_suggestion(item['id'], approve=True)
 
 
-def test_weekly_empty_review_still_generates_suggestions(store):
+def test_weekly_verification_schedule_generates_suggestions(store):
     seed_volatile(store)
-    record = store.claim_due_weekly_reflection(ReflectionConfig(enabled=True))
-    store.begin_turn('weekly', 'weekly_reflection', [])
     before = store.memories.repository.inventory()
-    store.commit_weekly_reflection(record['period_end'], 'weekly', {'summary': '没有观察', 'findings': []})
+    run = store.claim_due_memory_verification(ReflectionConfig(enabled=True))
+    assert run is not None and run['state'] == 'running'
     assert len(store.memory_activation_suggestions()['items']) == 1
     assert store.memories.repository.inventory() == before
+
+
+def test_skip_reinforcement_promotes_recall_to_always_across_lineage(store):
+    now = time.time()
+    mem_id = seed(store.memories, 'city_shanghai', [], kind='profile', content='老师常驻上海。')
+    for ep in ('ep-1', 'ep-2', 'ep-3'):
+        store.create_episode(ep, episode_id=ep)
+    store.begin_turn('ep-m-1', 'episode_memory_maintenance', [])
+    with store.transaction():
+        store._record_memory_skip_reinforcements(
+            'ep-m-1',
+            [
+                {'memory_id': mem_id, 'episode_id': 'ep-1'},
+                {'memory_id': mem_id, 'episode_id': 'ep-2'},
+            ],
+            now,
+        )
+    # Replace the memory; lineage must preserve prior skip reinforcements.
+    replaced_id = store.update_memory_content(mem_id, '老师已定居并常驻上海。')['id']
+    assert store.memory_skip_reinforcement_stats([replaced_id])[replaced_id]['count'] == 2
+    assert store.generate_memory_activation_suggestions(now=now) == []
+
+    # Same episode ep-2 again on the new version must NOT double-count!
+    store.begin_turn('ep-m-2', 'episode_memory_maintenance', [])
+    with store.transaction():
+        store._record_memory_skip_reinforcements(
+            'ep-m-2',
+            [
+                {'memory_id': replaced_id, 'episode_id': 'ep-2'},
+                {'memory_id': replaced_id, 'episode_id': 'ep-3'},
+            ],
+            now + 10,
+        )
+    assert store.memory_skip_reinforcement_stats([replaced_id])[replaced_id]['count'] == 3
+    candidates = store.generate_memory_activation_suggestions(now=now + 10)
+    assert [(item['memory_id'], item['target']) for item in candidates] == [(replaced_id, 'always')]
+    assert candidates[0]['skip_reinforcements'] == 3
 
 
 def test_prefix_order_stays_stable_when_version_id_changes(store):

@@ -119,10 +119,13 @@ class DashboardStore:
                     tuple(scoped_goal_ids),
                 )
             }
-        access = self.memory_access_stats([row["id"] for row in rows], now=now)
+        memory_ids = [row["id"] for row in rows]
+        access = self.memory_access_stats(memory_ids, now=now)
+        reinforcements = self.memory_skip_reinforcement_stats(memory_ids)
         for row in rows:
             item = self._memory_public_dict(row)
             item["access"] = access[row["id"]]
+            item["skip_reinforcements"] = reinforcements[row["id"]]
             if item["activation"] == "scoped":
                 scope = item["scope"]
                 item["scope_label"] = (

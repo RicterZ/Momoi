@@ -32,13 +32,15 @@ def candidate_status(events, conflicts, kind=None):
 
 class ReflectionCandidateStore:
     def reflection_candidates(self, *, end=None, include_seeds=False):
+        """Return active Worker practice candidates (user-memory admission is retired)."""
         end = end or datetime.now(self._timezone).date().isoformat()
         result = []
         for row in self._db.execute("""SELECT c.*, b.state AS review_state, b.error AS review_error,
                                            b.result_json AS review_result
                                       FROM reflection_candidates c
                                       LEFT JOIN memory_operation_batches b ON b.id=c.memory_operation_id
-                                      WHERE c.state='active' ORDER BY c.updated_at DESC,c.id DESC"""):
+                                      WHERE c.state='active' AND c.kind='practice'
+                                      ORDER BY c.updated_at DESC,c.id DESC"""):
             item = dict(row)
             item['triggers'] = json.loads(item.pop('triggers_json'))
             item['events'] = current_events(json.loads(item.pop('events_json')), end)
@@ -47,7 +49,7 @@ class ReflectionCandidateStore:
             item['status'] = candidate_status(item['events'], item['conflicts'], item['kind'])
             decisions = json.loads(item.pop('review_result') or '[]')
             item['review_reason'] = decisions[0]['reason'] if decisions else item['review_error']
-            if item['count'] >= (1 if include_seeds or item['kind'] == 'practice' else 2):
+            if item['count'] >= 1:
                 result.append(item)
         return result
 
@@ -138,6 +140,8 @@ class ReflectionCandidateStore:
                 raise ValueError('candidate_review_in_progress')
             now = time.time()
             if admit:
+                if row['kind'] != 'practice':
+                    raise ValueError('user_memory_candidates_retired')
                 end = datetime.now(self._timezone).date().isoformat()
                 events = current_events(json.loads(row['events_json']), end)
                 conflicts = current_events(json.loads(row['conflicts_json']), end)

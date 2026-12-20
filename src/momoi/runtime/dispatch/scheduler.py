@@ -66,6 +66,14 @@ class Scheduler:
         )
         return self._maintenance_is_idle() and self._idle_quiet_seconds() >= idle_seconds
 
+    def _episode_memory_maintenance_ready(self) -> bool:
+        if not self.config.episode_annealing.enabled:
+            return False
+        if not self._maintenance_is_idle():
+            return False
+        status = self.store.episode_memory_maintenance_batch_status()
+        return status is not None and bool(status["ready"])
+
     def _episode_annealing_ready(self) -> bool:
         if not self.config.episode_annealing.enabled:
             return False
@@ -235,15 +243,16 @@ class Scheduler:
                     AutonomousJob.reflection(str(reflection["local_date"]))
                 )
                 continue
-            weekly = self.store.claim_due_weekly_reflection(self.config.reflection)
-            if weekly is not None:
-                await self.autonomous.put(AutonomousJob('weekly_reflection', weekly['period_end']))
-                continue
+            if (
+                not self._queued_episode_memory_maintenance
+                and self._episode_memory_maintenance_ready()
+            ):
+                self._queued_episode_memory_maintenance = True
+                self.autonomous.put_nowait(AutonomousJob.episode_memory_maintenance())
             verification = self.store.claim_due_memory_verification(self.config.reflection)
             if verification is not None:
                 await self.autonomous.put(AutonomousJob('memory_verification', verification['period_end']))
                 continue
-            # Memory maintenance is paused pending its architecture replacement.
             heartbeat = self.store.claim_due_heartbeat(
                 self.config.heartbeat, self.config.notifications
             )
@@ -266,10 +275,11 @@ class Scheduler:
                     self.store.next_episode_annealing_retry_at(),
                     self.store.next_episode_relation_retry_at()
                     if self.config.episode_annealing.relations_enabled else None,
+                    self.store.next_episode_memory_maintenance_due_at()
+                    if self.config.episode_annealing.enabled else None,
                     self.store.next_reflection_due_at(
                         replace(self.config.reflection, enabled=True) if self.config.affinity_enabled else self.config.reflection,
                     ),
-                    self.store.next_weekly_reflection_due_at(self.config.reflection),
                     self.store.next_memory_verification_due_at(self.config.reflection),
                     self.store.next_heartbeat_due_at(self.config.heartbeat.enabled),
                 )

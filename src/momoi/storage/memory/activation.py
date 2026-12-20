@@ -33,16 +33,22 @@ class MemoryActivationStore:
                    JOIN lineage l ON a.memory_id=l.id JOIN episode_turns e ON e.turn_id=a.turn_id
                    WHERE e.relation='primary' AND a.kind IN ('recalled','read')
                    AND a.created_at>=? AND a.created_at<=?) AS topics,
+                  (SELECT COUNT(DISTINCT r.episode_id) FROM memory_skip_reinforcements r
+                   JOIN lineage l ON r.memory_id=l.id
+                   WHERE r.created_at<=?) AS skip_reinforcements,
                   (SELECT MAX(u.created_at) FROM memory_reply_usage u JOIN lineage l ON u.memory_id=l.id
                    WHERE u.created_at<=?) AS last_used,
                   (SELECT MIN(m.created_at) FROM memories m JOIN lineage l ON m.id=l.id
                    WHERE m.activation='always' AND m.created_at > COALESCE(
                        (SELECT MAX(v.created_at) FROM memories v JOIN lineage l2 ON v.id=l2.id
                         WHERE v.activation!='always'), 0)) AS always_since
-            ''', (memory['kind'], memory['key'], now - 30*DAY, now, now - 30*DAY, now, now)).fetchone()
+            ''', (memory['kind'], memory['key'], now - 30*DAY, now, now - 30*DAY, now, now, now)).fetchone()
             reason = None
-            if (memory['activation'] == 'recall' and usage['hits'] >= 5 and usage['topics'] >= 3):
+            skip_reinforcements = int(usage['skip_reinforcements'] or 0)
+            if memory['activation'] == 'recall' and usage['hits'] >= 5 and usage['topics'] >= 3:
                 target, reason = 'always', '最近 30 天召回或读取至少 5 次，覆盖至少 3 个话题'
+            elif memory['activation'] == 'recall' and skip_reinforcements >= 3:
+                target, reason = 'always', f'已在 {skip_reinforcements} 个独立话题的记忆维护中命中确认，建议评估升级为常驻记忆'
             elif memory['activation'] == 'always':
                 if memory['kind'] in VOLATILE_KINDS:
                     target, reason = 'recall', '内容属于易变类别，请核对是否仍需每轮常驻'
@@ -51,7 +57,8 @@ class MemoryActivationStore:
                     target, reason = 'recall', '完整观察 60 天，回复中没有记录到使用或引用；请人工核对'
             if reason:
                 candidates.append({'memory_id': memory['id'], 'target': target, 'reason': reason,
-                                   'hits': usage['hits'], 'topics': usage['topics']})
+                                   'hits': usage['hits'], 'topics': usage['topics'],
+                                   'skip_reinforcements': skip_reinforcements})
         return candidates
 
     def generate_memory_activation_suggestions(self, *, now=None):

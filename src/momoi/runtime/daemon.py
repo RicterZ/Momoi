@@ -248,6 +248,7 @@ class MomoiDaemon(
         self._manual_heartbeat_channel: str | None = None
         self._queued_memory_operations: set[str] = set()
         self._queued_current_state: set[str] = set()
+        self._queued_episode_memory_maintenance: bool = False
         self._webhook_commits: dict[str, asyncio.Future[None]] = {}
         self._webhook_routes: dict[str, tuple[str | None, str | None, str]] = {}
         self._subagent_changed = asyncio.Event()

@@ -12,8 +12,9 @@ class ReflectionRecordStore:
         local_date: str,
         turn_id: str,
         summary: str,
-        memories: list[dict[str, object]],
+        memories: list[dict[str, object]] = (),
     ) -> None:
+        memories = list(memories)
         reflection_id = f"reflection:{local_date}"
         now = time.time()
         with self._db:

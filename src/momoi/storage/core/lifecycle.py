@@ -76,6 +76,9 @@ class LifecycleStore:
             "UPDATE conversation_episodes SET summary_claimed_at=NULL"
         )
         self._db.execute("UPDATE episode_relation_jobs SET claimed_at=NULL")
+        self._db.execute(
+            "UPDATE episode_memory_maintenance SET claimed_at=NULL, batch_id=NULL WHERE claimed_at IS NOT NULL"
+        )
         episode_workflow = turn_workflow_kind_sql("turns")
         self._db.execute(
             f"""UPDATE turns SET state='cancelled', stage='cancelled',
@@ -83,7 +86,7 @@ class LifecycleStore:
                WHERE kind='autonomous' AND state='running'
                  AND external_effect_started=0
                  AND {episode_workflow} IN (
-                   'episode_consolidate', 'episode_anneal', 'episode_relation'
+                   'episode_consolidate', 'episode_anneal', 'episode_relation', 'episode_memory_maintenance'
                  )""",
             (EPISODE_MAINTENANCE_RESTART_REASON, now),
         )

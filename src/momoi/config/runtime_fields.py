@@ -15,7 +15,7 @@ THINKING_STAGES = {
     "goal": "目标执行",
     "subagent": "后台 Worker",
     "reflection": "每日复盘",
-    "weekly_reflection": "每周观察盘点",
+    "episode_memory_maintenance": "话题记忆维护",
     "worker_review": "Worker 执行复盘",
     "memory_verification": "每周记忆核对",
     "memory_operation": "记忆操作",

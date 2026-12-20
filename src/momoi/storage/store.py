@@ -38,7 +38,7 @@ from .semantic.semantic_sources import SemanticSourceStore
 from .ops.thinking import ThinkingStore
 from .ops.observability import ObservabilityStore
 from .ops.request_metrics import RequestMetricsRepository
-from .reflection.weekly import WeeklyReflectionStore
+from .reflection.candidates import ReflectionCandidateStore
 from .reflection.reflection_records import ReflectionRecordStore
 from .reflection.reflection_schedule import ReflectionScheduleStore
 from .reflection.reflection_source import ReflectionSourceStore
@@ -70,9 +70,11 @@ from ..memory.storage.transactions import transaction
 from .memory.transcript_memory import TranscriptMemoryStore
 from .memory.access import MemoryAccessStore
 from .memory.activation import MemoryActivationStore
+from .memory.episode_maintenance import EpisodeMemoryMaintenanceStore
 from .memory.verification import MemoryVerificationStore
 
 class Store(
+    EpisodeMemoryMaintenanceStore,
     WorkerReviewStore,
     MemoryVerificationStore,
     MemoryActivationStore,
@@ -89,7 +91,7 @@ class Store(
     ContextPlanStore,
     InboxStore,
     ReflectionScheduleStore,
-    WeeklyReflectionStore,
+    ReflectionCandidateStore,
     ReflectionSourceStore,
     ReflectionRecordStore,
     HeartbeatStateStore,

@@ -18,7 +18,7 @@ from .workflows import (
 )
 
 
-from .workflows.weekly_reflection import WeeklyReflectionWorkflow
+from .workflows.episode_memory_maintenance import EpisodeMemoryMaintenanceWorkflow
 from .workflows.memory_verification import MemoryVerificationWorkflow
 from .workflows.subagent import SubagentWorkflow
 from .workflows.worker_review import WorkerReviewWorkflow
@@ -27,7 +27,7 @@ from .workflows.worker_review import WorkerReviewWorkflow
 class TurnRunner(
     SubagentWorkflow,
     WorkerReviewWorkflow,
-    WeeklyReflectionWorkflow,
+    EpisodeMemoryMaintenanceWorkflow,
     MemoryVerificationWorkflow,
     CurrentStateWorkflow,
     EpisodeAnnealingWorkflow,

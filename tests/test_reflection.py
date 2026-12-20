@@ -202,35 +202,6 @@ class ReflectionTest(unittest.IsolatedAsyncioTestCase):
                         "reflection_finish",
                         {
                             "summary": "主人明确表达了饮食偏好，今后推荐食物时应留意。",
-                            "memories": [
-                                {
-                                    "kind": "preference",
-                                    "key": "food.avoids_cilantro",
-                                    "content": "主人不吃香菜。",
-                                    "evidence": "我不吃香菜",
-                                    "confidence": 1,
-                                },
-                                {
-                                    "kind": "practice",
-                                    "key": "interaction.answer_brevity",
-                                    "content": (
-                                        "When the owner asks for a direct answer, lead with the "
-                                        "conclusion and avoid unsolicited expansion."
-                                    ),
-                                    "evidence": "回答直接说结论就好",
-                                    "confidence": 0.6,
-                                },
-                                {
-                                    "kind": "practice",
-                                    "key": "tools.gmail.search_project_summary",
-                                    "content": (
-                                        "Search project-summary mail with "
-                                        "mcp__gog__gmail_search and verify returned subjects."
-                                    ),
-                                    "evidence": "查到了项目邮件",
-                                    "confidence": 0.8,
-                                },
-                            ],
                         },
                     )
                     return ProviderResponse(
@@ -255,29 +226,10 @@ class ReflectionTest(unittest.IsolatedAsyncioTestCase):
             reflection = daemon.store.reflection("2026-07-21")
             self.assertEqual(reflection["state"], "completed")
             self.assertEqual(
-                json.loads(reflection["memories_json"])[0]["key"],
-                "food.avoids_cilantro",
+                reflection["summary"],
+                "主人明确表达了饮食偏好，今后推荐食物时应留意。",
             )
-            self.assertIn(
-                "主人不吃香菜",
-                daemon.store.ranked_memory_context("香菜", 4, include_reflections=True)[1],
-            )
-            self.assertIn(
-                "mcp__gog__gmail_search",
-                daemon.store.ranked_memory_context("gmail", 4, include_reflections=True)[1],
-            )
-            rendered_reflection = daemon.store.ranked_memory_context("gmail", 4, include_reflections=True)[1]
-            self.assertIn(
-                "may be outdated or no longer applicable", rendered_reflection
-            )
-            self.assertIn('<reflection date="2026-07-21"', rendered_reflection)
-            self.assertIn('date="2026-07-21" confidence="0.8"', rendered_reflection)
-            self.assertIn("<evidence>查到了项目邮件</evidence>", rendered_reflection)
-            _, ranked_reflection = daemon.store.ranked_memory_context("gmail", 4, include_reflections=True)
-            self.assertIn("mcp__gog__gmail_search", ranked_reflection)
-            self.assertIn('date="2026-07-21" confidence="0.8"', ranked_reflection)
-            stored_memories = json.loads(reflection["memories_json"])
-            self.assertEqual(stored_memories[2]["kind"], "practice")
+            self.assertEqual(json.loads(reflection["memories_json"]), [])
             self.assertEqual(
                 daemon.store.next_reflection_due_at(
                     config.reflection,
@@ -487,7 +439,6 @@ class ReflectionTest(unittest.IsolatedAsyncioTestCase):
                         "reflection_finish",
                         {
                             "summary": "今天回顾了已经结束的旅行和当前状态。",
-                            "memories": [],
                         },
                     )
                     return ProviderResponse(
@@ -593,28 +544,6 @@ class ReflectionTest(unittest.IsolatedAsyncioTestCase):
             daemon.store._db.commit()
 
             summaries = iter(("第一版日记", "覆盖后的日记"))
-            memories = iter(
-                (
-                    [
-                        {
-                            "kind": "self_insight",
-                            "key": "topic.first_pass",
-                            "content": "第一轮晋升。",
-                            "evidence": "第一轮记录",
-                            "confidence": 0.7,
-                        }
-                    ],
-                    [
-                        {
-                            "kind": "self_insight",
-                            "key": "topic.second_pass",
-                            "content": "第二轮覆盖晋升。",
-                            "evidence": "第二轮记录",
-                            "confidence": 0.8,
-                        }
-                    ],
-                )
-            )
 
             class Provider:
                 async def complete(
@@ -631,7 +560,6 @@ class ReflectionTest(unittest.IsolatedAsyncioTestCase):
                         "reflection_finish",
                         {
                             "summary": next(summaries),
-                            "memories": next(memories),
                         },
                     )
                     return ProviderResponse(
@@ -658,10 +586,6 @@ class ReflectionTest(unittest.IsolatedAsyncioTestCase):
             first_reflection = daemon.store.reflection("2026-07-21")
             self.assertEqual(first_reflection["state"], "completed")
             self.assertEqual(first_reflection["summary"], "第一版日记")
-            self.assertEqual(
-                json.loads(first_reflection["memories_json"])[0]["key"],
-                "topic.first_pass",
-            )
             second = daemon.store.claim_manual_reflection(
                 second_now
             )
@@ -676,18 +600,6 @@ class ReflectionTest(unittest.IsolatedAsyncioTestCase):
             overwritten = daemon.store.reflection("2026-07-21")
             self.assertEqual(overwritten["state"], "completed")
             self.assertEqual(overwritten["summary"], "覆盖后的日记")
-            self.assertEqual(
-                json.loads(overwritten["memories_json"])[0]["key"],
-                "topic.second_pass",
-            )
-            active_memories = "\n".join(
-                str(row["content"])
-                for row in daemon.store._db.execute(
-                    "SELECT content FROM reflection_memories ORDER BY id"
-                ).fetchall()
-            )
-            self.assertIn("第二轮覆盖晋升", active_memories)
-            self.assertNotIn("第一轮晋升", active_memories)
             turn_states = {
                 row["id"]: row["state"]
                 for row in daemon.store._db.execute(

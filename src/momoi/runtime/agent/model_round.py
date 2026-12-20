@@ -83,7 +83,7 @@ class ModelRoundRunner:
             channel=channel,
             goal_id=goal_id,
         ), model_request(
-            thinking_effort=self.thinking_stages.get(stage, "low" if stage in {"weekly_reflection", "worker_review", "memory_verification"} else None),
+            thinking_effort=self.thinking_stages.get(stage, "low" if stage in {"episode_memory_maintenance", "worker_review", "memory_verification"} else None),
             prompt_cache_key=prompt_cache_key_for_stage(stage),
         ):
             if not preserve_transcript:

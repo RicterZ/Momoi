@@ -184,19 +184,27 @@ class AgentWorker:
                 self.agenda_changed.set()
                 return None
             return self._complete_current_state_task(job.id)
+        if job.kind == "episode_memory_maintenance":
+            if not self._episode_memory_maintenance_ready():
+                self._queued_episode_memory_maintenance = False
+                self.agenda_changed.set()
+                return None
+            return self._complete_episode_memory_maintenance_turn(stop)
         if job.kind == "heartbeat":
             target_channel = self._manual_heartbeat_channel
             self._manual_heartbeat_channel = None
             return self._complete_heartbeat_turn(stop, target_channel)
         handlers = {
             "reflection": "_complete_reflection_turn",
-            "weekly_reflection": "_complete_weekly_reflection_turn",
             "memory_verification": "_complete_memory_verification_turn",
             "memory_operation": "_complete_memory_operation_turn",
         }
         return getattr(self, handlers.get(job.kind, "_complete_goal_turn"))(job.id, stop)
 
     def _discard_autonomous_queue_marker(self, job: AutonomousJob) -> None:
+        if job.kind == "episode_memory_maintenance":
+            self._queued_episode_memory_maintenance = False
+            return
         queues = {
             "current_state_maintenance": "_queued_current_state",
             "memory_operation": "_queued_memory_operations",
@@ -277,7 +285,6 @@ class AgentWorker:
             self.store.release_heartbeat_claim(self._heartbeat_retry_delay())
             return {}
         releases = {
-            "weekly_reflection": ("release_weekly_reflection", "period_end"),
             "memory_verification": ("release_memory_verification", "period_end"),
             "reflection": ("release_reflection", "local_date"),
         }
@@ -289,6 +296,7 @@ class AgentWorker:
         if job.kind in {
             "memory_operation",
             "current_state_maintenance",
+            "episode_memory_maintenance",
         }:
             return {"turn_id": job.id}
         self.store.release_goal_claim(job.id, defer_seconds=900)

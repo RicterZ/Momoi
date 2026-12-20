@@ -93,10 +93,10 @@ def parse_reflection_finish(
     if not isinstance(arguments, dict):
         return None, "invalid_reflection_finish"
     extra = set(arguments) - {"summary", "memories"}
-    if extra or {"summary", "memories"} - set(arguments):
+    if extra or "summary" not in arguments:
         return None, "invalid_reflection_finish"
     summary = arguments.get("summary")
-    raw_memories = arguments.get("memories")
+    raw_memories = arguments.get("memories", [])
     if (
         not isinstance(summary, str)
         or not summary.strip()

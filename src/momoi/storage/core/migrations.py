@@ -970,6 +970,15 @@ def _unify_episode_summaries(database: sqlite3.Connection) -> None:
     database.execute("ALTER TABLE conversation_episodes DROP COLUMN working_summary_claims_json")
 
 
+def _add_episode_memory_maintenance(database: sqlite3.Connection) -> None:
+    from ..memory.episode_maintenance import EPISODE_MEMORY_MAINTENANCE_SCHEMA
+
+    _add_turn_workflow(database, "episode_memory_maintenance")
+    for statement in EPISODE_MEMORY_MAINTENANCE_SCHEMA.split(";"):
+        if statement.strip():
+            database.execute(statement)
+
+
 MIGRATIONS: tuple[Migration, ...] = (
     _add_runtime_archive_metadata,
     _add_turn_workflow_kind,
@@ -1030,6 +1039,7 @@ MIGRATIONS: tuple[Migration, ...] = (
     _add_episode_relation_review_generation,
     _unify_episode_summaries,
     _add_subagent_artifacts,
+    _add_episode_memory_maintenance,
 )
 SCHEMA_VERSION = len(MIGRATIONS)
 

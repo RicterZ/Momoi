@@ -237,7 +237,7 @@ CREATE TABLE IF NOT EXISTS turns (
     workflow_kind TEXT CHECK (workflow_kind IN (
         'owner', 'webhook', 'goal', 'heartbeat', 'reply_followup',
         'reflection', 'weekly_reflection', 'memory_maintenance', 'memory_verification', 'memory_operation', 'episode_consolidate',
-        'episode_anneal', 'episode_relation', 'current_state_maintenance', 'plan_step', 'channel_event', 'subagent'
+        'episode_anneal', 'episode_relation', 'episode_memory_maintenance', 'current_state_maintenance', 'plan_step', 'channel_event', 'subagent'
     )),
     source_ids_json TEXT NOT NULL,
     state TEXT NOT NULL CHECK (
@@ -892,6 +892,34 @@ CREATE TABLE IF NOT EXISTS memory_activation_suggestions (
     status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','approved','rejected','stale')),
     created_at REAL NOT NULL, UNIQUE(memory_id,target)
 );
+CREATE TABLE IF NOT EXISTS episode_memory_maintenance (
+    episode_id TEXT PRIMARY KEY REFERENCES conversation_episodes(id) ON DELETE CASCADE,
+    maintained_through_ordinal INTEGER NOT NULL DEFAULT 0 CHECK (maintained_through_ordinal >= 0),
+    pending_through_ordinal INTEGER NOT NULL DEFAULT 0 CHECK (pending_through_ordinal >= 0),
+    enqueued_at REAL,
+    claimed_at REAL,
+    batch_id TEXT,
+    retry_at REAL,
+    failure_count INTEGER NOT NULL DEFAULT 0,
+    abandoned_at REAL,
+    updated_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS episode_memory_maintenance_queue
+    ON episode_memory_maintenance(enqueued_at)
+    WHERE pending_through_ordinal > maintained_through_ordinal
+      AND claimed_at IS NULL
+      AND abandoned_at IS NULL;
+CREATE TABLE IF NOT EXISTS memory_skip_reinforcements (
+    memory_id INTEGER NOT NULL,
+    episode_id TEXT NOT NULL,
+    turn_id TEXT NOT NULL,
+    created_at REAL NOT NULL,
+    PRIMARY KEY (memory_id, episode_id)
+);
+CREATE INDEX IF NOT EXISTS memory_skip_reinforcements_memory
+    ON memory_skip_reinforcements(memory_id, created_at);
+CREATE INDEX IF NOT EXISTS memory_skip_reinforcements_episode
+    ON memory_skip_reinforcements(episode_id);
 -- Runs after a completed weekly reflection; findings never modify memories directly.
 CREATE TABLE IF NOT EXISTS memory_verification_runs (
     period_end TEXT PRIMARY KEY,

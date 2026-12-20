@@ -762,7 +762,10 @@ def test_maintenance_can_queue_memory_operation(daemon):
         finish(),
     ]
 
-    async def complete(_system, _messages, _tools, **kwargs):
+    seen_messages = []
+
+    async def complete(_system, messages, _tools, **kwargs):
+        seen_messages.append(list(messages))
         return calls.pop(0)
 
     daemon.provider = SimpleNamespace(
@@ -770,26 +773,10 @@ def test_maintenance_can_queue_memory_operation(daemon):
     )
     asyncio.run(daemon._complete_current_state_task("source"))
 
+    assert len(seen_messages) == 2
+    assert any("tool_not_allowed" in str(m) for m in seen_messages[1])
     assert task_row(daemon.store)["state"] == "completed"
-    batch = daemon.store._db.execute(
-        "SELECT * FROM memory_operation_batches"
-    ).fetchone()
-    assert batch is not None
-    operations = json.loads(batch["operations_json"])
-    assert [item["content"] for item in operations] == ["老师今天打车上班"]
-    assert operations[0]["event_id"] == "evt-1"
-    assert batch["id"] == task_row(daemon.store)["maintenance_turn_id"]
-    # The queued conversation is a pre-loop transcript snapshot: none of the
-    # maintenance Turn's own tool calls may leak in, or providers reject the
-    # review request for an unanswered tool_call.
-    conversation = json.loads(batch["conversation_json"])
-    for message in conversation:
-        content = message.get("content")
-        if isinstance(content, list):
-            assert not any(
-                isinstance(block, dict) and block.get("type") == "tool_use"
-                for block in content
-            )
+    assert daemon.store.pending_memory_operation() is None
 
 
 @pytest.mark.parametrize("compact", [False, True])
@@ -854,12 +841,12 @@ def test_large_evidence_batch_splits_without_losing_pending_turns(daemon):
     assert pending_state_source(daemon.store) is None
 
 
-def test_maintenance_injects_related_recall_memories_and_allows_targeted_operation(daemon):
+def test_maintenance_does_not_inject_related_recall_memories(daemon):
     now = time.time()
     seed_event = IncomingMessage("seed:trip", "seed", "用户目前正在东京出差。", now - 86400, now - 86400)
     daemon.store.add_event(seed_event)
     citation = {"event_id": seed_event.event_id, "quote": seed_event.text}
-    trip_id = daemon.store.memories.repository.write(
+    daemon.store.memories.repository.write(
         {
             "kind": "cross_event_state",
             "key": "tokyo_trip",
@@ -867,20 +854,6 @@ def test_maintenance_injects_related_recall_memories_and_allows_targeted_operati
             "activation": "recall",
             "expires_at": None,
             "meta": {"tags": ["travel"], "triggers": [], "scope": ""},
-        },
-        [],
-        citation,
-        [citation],
-        now=now - 86400,
-    )
-    always_id = daemon.store.memories.repository.write(
-        {
-            "kind": "preference",
-            "key": "always_note",
-            "content": "出差时也保持简短称呼。",
-            "activation": "always",
-            "expires_at": None,
-            "meta": {"tags": [], "triggers": [], "scope": ""},
         },
         [],
         citation,
@@ -897,40 +870,15 @@ def test_maintenance_injects_related_recall_memories_and_allows_targeted_operati
             (ev.text, now, json.dumps([ev.event_id])),
         )
     batch = daemon.store.claim_current_state_batch("source")
-    rounds = 0
 
     async def complete(system, messages, request_tools, **kwargs):
-        nonlocal rounds
-        rounds += 1
-        if rounds == 1:
-            tail = _content_text(messages[-1]["content"])
-            assert "<related_memories>" in tail
-            assert f'id="{trip_id}"' in tail
-            assert "用户目前正在东京出差。" in tail
-            assert f'id="{always_id}"' not in tail
-            assert all("<related_memories>" not in str(m) for m in messages[:-1])
-            return response(
-                ToolCall(
-                    "op-forget",
-                    "memory_operation",
-                    {
-                        "type": "forget",
-                        "scope": "memory",
-                        "target_id": trip_id,
-                        "content": "用户出差已结束。",
-                        "evidence": "终于出差回来了。",
-                    },
-                )
-            )
+        tail = _content_text(messages[-1]["content"])
+        assert "<related_memories>" not in tail
         return finish()
 
     daemon.provider = SimpleNamespace(complete=complete, config=SimpleNamespace(api_format="anthropic"))
     asyncio.run(daemon._run_current_state_task(batch))
-    op_batch_id = daemon.store.pending_memory_operation()
-    assert op_batch_id is not None
-    op_batch = daemon.store.claim_memory_operation(op_batch_id)
-    assert op_batch["operations"][0]["type"] == "forget"
-    assert op_batch["operations"][0]["target_id"] == trip_id
+    assert daemon.store.pending_memory_operation() is None
 
 
 def test_maintenance_omits_related_memories_for_unrelated_chitchat(daemon):
