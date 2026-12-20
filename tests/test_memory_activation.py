@@ -346,3 +346,44 @@ def test_newly_promoted_or_updated_stable_memory_is_not_recommended_for_demotion
     store.update_memory_content(result['memory_id'], '称呼用户为阿澈，点餐时不要香菜')
     assert store.generate_memory_activation_suggestions(now=now + 14*DAY) == []
     assert store.memory_activation_suggestions()['items'] == []
+
+
+def test_dashboard_direct_activation_toggle_always_and_recall(store):
+    now = time.time()
+    always_id = seed(store.memories, 'city', [], activation='always', content='老师常驻上海。')
+    scoped_id = seed(store.memories, 'wh_rule', [], scope='webhook', content='webhook 规则')
+    store.create_episode('ep-toggle', episode_id='ep-toggle')
+    store.begin_turn('ep-m-toggle', 'episode_memory_maintenance', [])
+
+    async def run():
+        from momoi.dashboard.auth import issue_dashboard_jwt
+        headers = {'Authorization': 'Bearer ' + issue_dashboard_jwt('secret')}
+        app = create_dashboard_app(store, token='secret', settings=DashboardSettings(()))
+        async with TestClient(TestServer(app)) as client:
+            # 1. Demote always -> recall
+            resp = await client.patch(f'/api/memories/{always_id}', json={'activation': 'recall'}, headers=headers)
+            assert resp.status == 200
+            demoted = await resp.json()
+            assert demoted['activation'] == 'recall'
+            demoted_id = demoted['id']
+
+            # Record skip reinforcement on recall version, then promote recall -> always
+            with store.transaction():
+                store._record_memory_skip_reinforcements(
+                    'ep-m-toggle', [{'memory_id': demoted_id, 'episode_id': 'ep-toggle'}], now,
+                )
+            resp2 = await client.patch(f'/api/memories/{demoted_id}', json={'activation': 'always'}, headers=headers)
+            assert resp2.status == 200
+            promoted = await resp2.json()
+            assert promoted['activation'] == 'always'
+            assert store.memory_skip_reinforcement_stats([promoted['id']])[promoted['id']]['count'] == 1
+
+            # 2. Scoped memory cannot switch activation
+            bad = await client.patch(f'/api/memories/{scoped_id}', json={'activation': 'always'}, headers=headers)
+            assert bad.status == 400
+
+            # 3. Invalid activation value rejected
+            bad2 = await client.patch(f'/api/memories/{promoted["id"]}', json={'activation': 'scoped'}, headers=headers)
+            assert bad2.status == 400
+
+    asyncio.run(run())

@@ -161,13 +161,15 @@ class DashboardStore:
             (memory_id, time.time()),
         ).fetchone()
 
-    def update_memory_content(self, memory_id: int, content=None, *, triggers=...):
+    def update_memory_content(self, memory_id: int, content=None, *, triggers=..., activation=...):
         from ...memory.metadata import validate_triggers
 
         if content is not None and (not isinstance(content, str) or not 1 <= len(content.strip()) <= 2000):
             raise ValueError("content must contain between 1 and 2000 characters")
         if triggers is not ...:
             triggers = validate_triggers(triggers)
+        if activation is not ... and activation not in ("always", "recall"):
+            raise ValueError("activation must be 'always' or 'recall'")
         with self.transaction():
             row = self._active_memory_row(memory_id)
             if row is None:
@@ -176,7 +178,14 @@ class DashboardStore:
             snapshot = repository.snapshots([memory_id])[memory_id]
             updated_content = content.strip() if content is not None else snapshot['content']
             updated_triggers = snapshot['meta'].get('triggers', []) if triggers is ... else triggers
-            if updated_content == snapshot['content'] and updated_triggers == snapshot['meta'].get('triggers', []):
+            updated_activation = snapshot['activation'] if activation is ... else activation
+            if activation is not ... and (snapshot['activation'] not in ("always", "recall") or snapshot['meta'].get('scope')):
+                raise ValueError("only global always/recall memories can switch activation")
+            if (
+                updated_content == snapshot['content']
+                and updated_triggers == snapshot['meta'].get('triggers', [])
+                and updated_activation == snapshot['activation']
+            ):
                 return self._memory_public_dict(row)
             # A dashboard edit is owner evidence, not an incoming chat message.
             changes = {}
@@ -184,14 +193,28 @@ class DashboardStore:
                 changes['content'] = updated_content
             if updated_triggers != snapshot['meta'].get('triggers', []):
                 changes['triggers'] = updated_triggers
-            source = {
-                'event_id': 'dashboard:memory:' + uuid4().hex,
-                'quote': '用户手动编辑记忆：' + json.dumps(changes, ensure_ascii=False),
-            }
+            if updated_activation != snapshot['activation']:
+                changes['activation'] = updated_activation
+            if list(changes) == ['activation']:
+                source = {
+                    'event_id': 'dashboard:memory:activation:' + uuid4().hex,
+                    'quote': f"用户手动切换常驻状态：{snapshot['activation']} -> {updated_activation}",
+                }
+            else:
+                source = {
+                    'event_id': 'dashboard:memory:' + uuid4().hex,
+                    'quote': '用户手动编辑记忆：' + json.dumps(changes, ensure_ascii=False),
+                }
             new_id = repository.replace(
-                memory_id, updated_content, snapshot['activation'], snapshot['expires_at'],
+                memory_id, updated_content, updated_activation, snapshot['expires_at'],
                 source, updated_at=time.time(), triggers=updated_triggers,
             )
+            if updated_activation != snapshot['activation']:
+                self._db.execute(
+                    "UPDATE memory_activation_suggestions SET status=CASE WHEN target=? THEN 'approved' ELSE 'stale' END "
+                    "WHERE memory_id=? AND status='pending'",
+                    (updated_activation, memory_id),
+                )
             return self._memory_public_dict(self._active_memory_row(new_id))
 
     def forget_memory_by_id(self, memory_id: int, reason: str) -> bool:

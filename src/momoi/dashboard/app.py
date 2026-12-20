@@ -589,10 +589,12 @@ def create_dashboard_app(
         except ValueError:
             raise web.HTTPBadRequest(text="invalid memory id") from None
         payload = await _json_body(request)
-        if not payload or set(payload) - {'content', 'triggers'}:
-            raise web.HTTPBadRequest(text="content or triggers is required")
+        if not payload or set(payload) - {'content', 'triggers', 'activation'}:
+            raise web.HTTPBadRequest(text="content, triggers or activation is required")
         if 'content' in payload and not isinstance(payload['content'], str):
             raise web.HTTPBadRequest(text="content must be a string")
+        if 'activation' in payload and payload['activation'] not in ('always', 'recall'):
+            raise web.HTTPBadRequest(text="activation must be 'always' or 'recall'")
         try:
             item = store.update_memory_content(memory_id, **payload)
         except ValueError as error:

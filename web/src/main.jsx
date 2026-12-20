@@ -1426,6 +1426,34 @@ function MemoryInventory({ candidateMode = false, items, token, onMutated, activ
     finally { setBusyId(null); }
   }
 
+  async function toggleActivation(item) {
+    const target = item.activation === "always" ? "recall" : "always";
+    const demoting = target === "recall";
+    const ok = await confirm({
+      title: demoting ? "降级为按需召回记忆？" : "升级为长期常驻记忆？",
+      message: demoting
+        ? "降级后不再每轮常驻注入上下文，仅在相关话题触发或召回时使用。"
+        : "升级后将在每轮对话中常驻注入上下文（受常驻记忆 token 预算限制）。",
+      confirmLabel: demoting ? "降级为召回" : "升级为长期",
+      cancelLabel: "取消",
+    });
+    if (!ok) return;
+    setBusyId(item.identity);
+    setError("");
+    try {
+      await api(`/api/memories/${item.id}`, {
+        method: "PATCH",
+        token,
+        body: { activation: target },
+      });
+      onMutated();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusyId(null);
+    }
+  }
+
   const labels = candidateMode ? { observation: "观察记忆", pending: "待准入记忆" } : activationLabels;
 
   const matched = filterMemories(items, { activation: candidateMode ? "all" : activation, query });
@@ -1596,6 +1624,16 @@ function MemoryInventory({ candidateMode = false, items, token, onMutated, activ
                       </>
                     ) : (
                       <>
+                        {!candidateMode && (item.activation === "always" || item.activation === "recall") && !item.meta?.scope && (
+                          <button
+                            type="button"
+                            className="quiet-button"
+                            disabled={busyId === item.identity}
+                            onClick={() => toggleActivation(item)}
+                          >
+                            {item.activation === "always" ? "降级为召回" : "升级为长期"}
+                          </button>
+                        )}
                         <button
                           type="button"
                           className="quiet-button"
@@ -1631,7 +1669,7 @@ function MemoryInventory({ candidateMode = false, items, token, onMutated, activ
         <Empty text={query.trim()
           ? "没有找到匹配的记忆，试试其他关键词。"
           : candidateMode
-            ? "暂无复盘候选。"
+            ? "暂无 Worker 经验候选。"
             : "当前分类还没有记忆。"} />
       )}
     </>
