@@ -9,7 +9,7 @@ from momoi.runtime.tool_contracts.conversation import (
     HEARTBEAT_ACTIVITY_TOOL_SPEC,
 )
 from momoi.runtime.tool_contracts.reflection import REFLECTION_FINISH_SPEC
-from momoi.runtime.tool_contracts.runtime import READ_TOOL_RESULT_SPEC, TOOL_ENABLE_SPEC, tool_search_spec
+from momoi.runtime.tool_contracts.runtime import READ_TOOL_RESULT_SPEC, WAIT_TOOL_SPEC
 from momoi.runtime.tool_contracts.reply import REPLY_TOOL_SPEC
 from momoi.runtime.workflows.episode.contracts import (
     EPISODE_CLASSIFY_TURNS_SPEC,
@@ -31,8 +31,7 @@ def test_model_tool_schemas_compile_and_examples_validate():
         heartbeat_begin_spec(),
         REPLY_TOOL_SPEC,
         READ_TOOL_RESULT_SPEC,
-        tool_search_spec(),
-        TOOL_ENABLE_SPEC,
+        WAIT_TOOL_SPEC,
         REFLECTION_FINISH_SPEC,
         EPISODE_CLASSIFY_TURNS_SPEC,
         EPISODE_SUMMARY_FINISH_SPEC,
@@ -50,13 +49,6 @@ def test_model_tool_schemas_compile_and_examples_validate():
             validator.validate(example)
     Draft202012Validator.check_schema(GOAL_REVIEW_SCHEMA)
     assert "examples" not in GOAL_REVIEW_SCHEMA
-
-
-def test_tool_enable_description_reflects_worker_task_scope():
-    description = TOOL_ENABLE_SPEC["description"]
-    assert "共享 transcript" not in description
-    assert "当前阶段权限限制" not in description
-    assert "Worker" in description
 
 
 def test_prompts_and_tool_contracts_avoid_hardcoded_persona_names():

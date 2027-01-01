@@ -162,52 +162,50 @@ def test_subagent_artifacts_migration_is_idempotent(tmp_path):
 
 
 def test_worker_artifacts_are_validated_persisted_and_handed_to_planner(tmp_path):
-    async def run():
-        daemon = MomoiDaemon(config(str(tmp_path)))
-        daemon._request_webhook_turn = AsyncMock(return_value=AgentReply([]))
-        identifier = register(daemon.store)
-        workdir = daemon.tool_executor.artifact_root
+    from momoi.runtime.workflows.subagent import validate_worker_artifacts
+
+    store = Store(tmp_path / "momoi.sqlite3")
+    try:
+        identifier = register(store)
+        workdir = tmp_path / "artifacts" / "task-1"
         workdir.mkdir(parents=True, exist_ok=True)
         exported = workdir / "timeline.txt"
         exported.write_text("ok")
         outside = tmp_path / "outside.txt"
         outside.write_text("no")
-        steps = [
-            ("subagent_report", {"progress": "请扫码", "artifacts": [{"kind": "image", "image_id": "img_missing", "label": "码"}]}),
-            ("subagent_report", {"progress": "请扫码", "artifacts": [{"kind": "file", "path": str(outside), "label": "外部"}]}),
-            ("subagent_report", {"progress": "请扫码", "artifacts": [{"kind": "file", "path": str(workdir / "none.txt"), "label": "缺"}]}),
-            ("subagent_report", {"progress": "请扫码", "artifacts": [{"kind": "image", "image_id": identifier, "path": str(exported), "label": "冲突"}]}),
-            ("subagent_report", {"progress": "请扫码", "artifacts": [{"kind": "image", "image_id": identifier, "label": "微博\n登录二维码"}]}),
-            ("subagent_finish", {"outcome": "succeeded", "summary": "已导出", "output_refs": [],
-                                 "artifacts": [{"kind": "file", "path": str(exported), "label": "时间线"}]}),
-        ]
-        results = []
 
-        async def complete(_system, messages, *_args, **_kwargs):
-            results[:] = [json.loads(block["content"]) for message in messages
-                          if isinstance(message.get("content"), list)
-                          for block in message["content"] if block.get("type") == "tool_result"]
-            name, arguments = steps[len(results)]
-            return ProviderResponse([], [ToolCall(f"c{len(results)}", name, arguments)])
+        assert validate_worker_artifacts(
+            [{"kind": "image", "image_id": "img_missing", "label": "码"}], store, workdir
+        )[1]["error"] == "invalid_artifact_image_id"
+        assert validate_worker_artifacts(
+            [{"kind": "file", "path": str(outside), "label": "外部"}], store, workdir
+        )[1]["error"] == "artifact_outside_workdir"
+        assert validate_worker_artifacts(
+            [{"kind": "file", "path": str(workdir / "none.txt"), "label": "缺"}], store, workdir
+        )[1]["error"] == "artifact_file_not_found"
+        assert validate_worker_artifacts(
+            [{"kind": "image", "image_id": identifier, "path": str(exported), "label": "冲突"}], store, workdir
+        )[1]["error"] == "artifact_requires_image_id_or_path"
 
-        daemon.provider = type("P", (), {"complete": staticmethod(complete)})()
-        task_id = daemon.store.create_subagent_task("turn", next(iter(daemon.channels)), "微博", "刷微博")["id"]
-        await daemon._run_subagent_task(daemon.store.claim_subagent_task())
-        await asyncio.gather(*daemon._subagent_wakeups)
-        assert [item.get("error") for item in results[:4]] == [
-            "invalid_artifact_image_id", "artifact_outside_workdir", "artifact_file_not_found",
-            "artifact_requires_image_id_or_path",
-        ]
-        task = daemon.store.subagent_task(task_id)
-        assert task["reports"][-1]["artifacts"] == [{"kind": "image", "image_id": identifier, "label": "微博 登录二维码"}]
-        assert task["artifacts"] == [{"kind": "file", "path": str(exported.resolve()), "label": "时间线"}]
-        prompts = [call.args[0] for call in daemon._request_webhook_turn.await_args_list]
-        assert len(prompts) == 2
-        assert json.dumps({"segments": [{"type": "image", "data": {"image_id": identifier}}]}) in prompts[0]
+        valid_img, err = validate_worker_artifacts(
+            [{"kind": "image", "image_id": identifier, "label": "微博\n登录二维码"}], store, workdir
+        )
+        assert err is None
+        assert valid_img == [{"kind": "image", "image_id": identifier, "label": "微博 登录二维码"}]
+
+        valid_file, err = validate_worker_artifacts(
+            [{"kind": "file", "path": "timeline.txt", "label": "时间线"}], store, workdir
+        )
+        assert err is None
+        assert valid_file == [{"kind": "file", "path": str(exported.resolve()), "label": "时间线"}]
+
+        lines = format_artifacts(valid_img + valid_file)
+        joined = "\n".join(lines)
+        assert json.dumps({"segments": [{"type": "image", "data": {"image_id": identifier}}]}) in joined
         assert json.dumps({"segments": [{"type": "file", "data": {"file": str(exported.resolve())}}]},
-                          ensure_ascii=False) in prompts[1]
-        daemon.store.close()
-    asyncio.run(run())
+                          ensure_ascii=False) in joined
+    finally:
+        store.close()
 
 
 def test_format_artifacts_gives_reply_attachment_snippets():

@@ -400,41 +400,6 @@ class HeartbeatNativeTranscriptTest(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(all("mcp__demo__read" not in names for names in provider.surfaces))
             task = daemon.store.claim_subagent_task()
             self.assertEqual(task["source_turn_id"], turn_id)
-
-            class Worker:
-                calls = 0
-                surfaces: list[list[str]] = []
-
-                async def complete(self, _system, messages, tools, **_kwargs):
-                    self.calls += 1
-                    names = [str(tool["name"]) for tool in tools]
-                    self.surfaces.append(names)
-                    if self.calls == 1:
-                        case.assertNotIn("mcp__demo__read", names)
-                        call = ToolCall("search-demo", "tool_search", {"query": "mcp__demo__read", "limit": 1})
-                    elif self.calls == 2:
-                        case.assertIn("mcp__demo__read", str(messages[-1]))
-                        call = ToolCall("enable-demo", "tool_enable", {"tools": ["mcp__demo__read"]})
-                    elif self.calls == 3:
-                        case.assertIn("mcp__demo__read", names)
-                        call = ToolCall("read-demo", "mcp__demo__read", {})
-                    else:
-                        case.assertIn("dynamic heartbeat tool works", str(messages[-1]))
-                        call = ToolCall("finish", "subagent_finish",
-                                        {"outcome": "succeeded", "summary": "demo 正常", "output_refs": []})
-                    return ProviderResponse([], [call])
-
-            worker = Worker()
-            daemon.provider = worker  # type: ignore[assignment]
-            daemon._request_webhook_turn = AsyncMock(return_value=AgentReply([]))  # type: ignore[method-assign]
-            await daemon._run_subagent_task(task)
-            await asyncio.gather(*daemon._subagent_wakeups)
-            self.assertEqual(worker.calls, 4)
-            self.assertEqual(worker.surfaces[0], worker.surfaces[1])
-            self.assertNotEqual(worker.surfaces[1], worker.surfaces[2])
-            self.assertEqual(daemon.store.subagent_task(task["id"])["status"], "succeeded")
-            self.assertIsNotNone(daemon.store.subagent_task(task["id"])["notified_at"])
-            self.assertEqual(daemon._request_webhook_turn.await_args.kwargs["contract"], "subagent")
             daemon.store.close()
 
 

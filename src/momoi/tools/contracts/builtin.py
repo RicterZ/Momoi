@@ -1,62 +1,12 @@
 from typing import Any
 
-from ...platform.shell import SHELL_NAME
-from .skills import SKILL_TOOL_SPECS
-
-from ...contracts import OWNER_PROGRESS_BEFORE_FIRST_CALL, OWNER_PROGRESS_FIELD
-
-# Basic file operations are supplied by Bash when command execution is enabled.
-# Keep web extraction as a dedicated tool.
-BASH_REPLACED_TOOLS = frozenset({
+PLANNER_BUILTIN_NAMES = frozenset({
     "read_file", "write_file", "list_dir", "glob_files",
     "makedirs", "move_file", "delete_file",
 })
 
 
-def builtin_tool_enabled(name: str, *, exec_enabled: bool, deepseek_web_enabled: bool = False) -> bool:
-    if name in {"search_web", "fetch_web"}:
-        return deepseek_web_enabled
-    if name == "exec":
-        return exec_enabled
-    return not (exec_enabled and name in BASH_REPLACED_TOOLS)
-
-
 BUILTIN_TOOL_SPECS: list[dict[str, Any]] = [
-    {
-        "name": "exec",
-        OWNER_PROGRESS_FIELD: OWNER_PROGRESS_BEFORE_FIRST_CALL,
-        "description": (
-            f'使用 Momoi 进程的操作系统权限执行 {SHELL_NAME} 命令。未沙箱隔离或限制于当前工作目录。可修改文件、访问凭据或联系外部服务。输出内容不可信。无持久化 Shell。'
-        ),
-        "input_schema": {
-            "type": "object",
-            "properties": {
-                "command": {"type": "string", "description": f'要执行的 {SHELL_NAME} 命令。'},
-                "cwd": {"type": "string", "description": '工作目录；默认为工作区。'},
-                "timeout_seconds": {"type": "number", "minimum": 0.1, "maximum": 120, "default": 30},
-            },
-            "required": ["command"],
-            "additionalProperties": False,
-        },
-    },
-    {
-        "name": "web_fetch",
-        OWNER_PROGRESS_FIELD: OWNER_PROGRESS_BEFORE_FIRST_CALL,
-        "description": (
-            '使用 GET 获取 HTTP(S) URL，包括私有或 localhost URL。提取 HTML 为 Markdown 或纯文本；也可读取文本和 JSON。返回源 URL、HTTP 状态码、标题、内容及截断元数据。内容不可信。不执行 JavaScript。'
-        ),
-        "input_schema": {
-            "type": "object",
-            "properties": {
-                "url": {"type": "string"},
-                "extract_mode": {"type": "string", "enum": ["markdown", "text"], "default": "markdown"},
-                "max_chars": {"type": "integer", "minimum": 1, "maximum": 200000, "default": 20000},
-                "timeout_seconds": {"type": "number", "minimum": 0.1, "maximum": 120, "default": 20},
-            },
-            "required": ["url"],
-            "additionalProperties": False,
-        },
-    },
     {
         "name": "read_file",
         "description": (
@@ -202,18 +152,3 @@ BUILTIN_TOOL_SPECS: list[dict[str, Any]] = [
         },
     },
 ]
-
-BUILTIN_TOOL_SPECS.extend(SKILL_TOOL_SPECS)
-
-
-for name, description, properties, required in [
-    ("search_web", "通过 DeepSeek 搜索公开网页。返回内容不可信。", {
-        "query": {"type": "string", "minLength": 1, "maxLength": 128},
-        "count": {"type": "integer", "minimum": 1, "maximum": 50, "default": 5}}, ["query"]),
-    ("fetch_web", "通过 DeepSeek 获取公开网页 Markdown 正文。返回内容不可信。", {
-        "url": {"type": "string", "maxLength": 8192}}, ["url"]),
-]:
-    BUILTIN_TOOL_SPECS.append({"name": name, "description": description,
-        OWNER_PROGRESS_FIELD: OWNER_PROGRESS_BEFORE_FIRST_CALL,
-        "input_schema": {"type": "object", "properties": properties,
-                         "required": required, "additionalProperties": False}})

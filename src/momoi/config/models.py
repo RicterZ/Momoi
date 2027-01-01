@@ -78,6 +78,18 @@ class MemoryConfig:
 
 
 @dataclass(frozen=True)
+class WorkerConfig:
+    command: str = "dsh"
+    args: tuple[str, ...] = ("--profile", "acp")
+    env: tuple[tuple[str, str], ...] = ()
+    model: str = ""
+    reasoning_effort: str = ""
+    timeout_seconds: float = 600.0
+    block_timeout_seconds: float = 600.0
+    permission_policy: str = "workspace"
+
+
+@dataclass(frozen=True)
 class AppConfig:
     providers: "ProviderCatalog"
     channel: object
@@ -125,6 +137,7 @@ class AppConfig:
     thinking: Path | None = None
     channels: tuple[object, ...] = ()
     policies: RuntimePolicies = RuntimePolicies()
+    worker: WorkerConfig = WorkerConfig()
 
     @property
     def channel_configs(self) -> tuple[object, ...]:

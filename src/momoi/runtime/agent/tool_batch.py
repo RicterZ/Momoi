@@ -28,7 +28,7 @@ from .delivery import latest_delivery_context
 from .harness import TurnHarness
 from .protocol import assistant_history_message
 from .runtime_tools import (
-    begin_heartbeat, search_tools, enable_tools, recall_owner_context, record_heartbeat_activity,
+    begin_heartbeat, recall_owner_context, record_heartbeat_activity,
 )
 from .workflow import ASSISTANT_EXCHANGE_STAGES, AgentWorkflow, TurnExecutionSpec
 from ..tool_contracts.subagent import PLANNER_SUBAGENT_TOOL_NAMES
@@ -75,7 +75,6 @@ class ToolBatchRequest:
     messages: list[dict[str, Any]]
     request_tools: list[dict[str, Any]]
     tools: list[dict[str, Any]]
-    enable_tool_groups: dict[str, list[dict[str, Any]]]
     current_events: list[IncomingMessage]
     draft: TurnDraft
     harness: TurnHarness
@@ -671,23 +670,6 @@ class ToolBatchExecutor:
             elif call.name == "qq_call_status":
                 phone = self.bubble_delivery.channels.get("qq_call")
                 result = {"ok": True, **(phone.status if phone else {"phase": "disabled"})}
-            elif call.name == "tool_search":
-                result = search_tools(
-                    call,
-                    enable_tool_groups=request.enable_tool_groups,
-                    tool_surface=self.tool_surface,
-                )
-            elif call.name == "tool_enable":
-                result = enable_tools(
-                    call, enable_tool_groups=request.enable_tool_groups,
-                    tools=request.tools, tool_surface=self.tool_surface,
-                )
-            elif call.name == "mcp_reload":
-                if execution.allowed_capabilities is not None and "external_effect" not in execution.allowed_capabilities:
-                    result = {"ok": False, "error": "tool_not_allowed"}
-                else:
-                    result = await self.tool_surface.mcp.reload()
-                    batch.external_effect = True
             elif call.name == "read_tool_result":
                 result = self.tool_results.read(
                     call.arguments.get("result_ref"),
@@ -702,12 +684,7 @@ class ToolBatchExecutor:
                 # Workflow tools may invoke nested models (e.g. cue admission).
                 # The preceding model round's logging scope has already ended.
                 with _tool_log_context(request, call):
-                    if call.name == "subagent_finish" and call.arguments.get("outcome") == "succeeded" and any(
-                        block.get("is_error") for block in results
-                    ):
-                        result = {"ok": False, "error": "verify_failed_batch_before_finishing"}
-                    else:
-                        result = await request.workflow.execute_tool(call)
+                    result = await request.workflow.execute_tool(call)
             elif self.tool_executor.is_external(call.name):
                 result = None
                 if not call.id:

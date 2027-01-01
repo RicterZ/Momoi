@@ -209,7 +209,6 @@ class VoiceDeliveryTest(unittest.IsolatedAsyncioTestCase):
         surface = ToolSurface(SimpleNamespace(tool_specs=[], configs={}), {"onebot": self.channel})
         name = "send_voice"
         self.assertNotIn(name, {tool["name"] for tool in surface.conversation_specs()})
-        self.assertEqual(surface.mcp_server_groups(), {})
         for stage in ("owner", "heartbeat", "webhook", "goal"):
             with self.subTest(stage=stage):
                 permitted = surface.permitted_names(stage)

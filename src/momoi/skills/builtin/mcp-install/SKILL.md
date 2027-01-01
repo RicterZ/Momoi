@@ -102,20 +102,7 @@ Windows 的路径可用 `/`；若使用反斜杠，需按 JSON 转义为 `\\`。
 引用的是 Momoi 进程环境，在一次 exec 中 export / 设置环境变量不会改变父进程环境。
 不要凭空填写 `readOnlyTools`；需要限制工具时使用 `enabled_tools`。
 
-## 4. 最后重载、确认可用
+## 4. 校验并确认生效
 
-通过现有 `tool_search` 搜索 `mcp_reload`，用 `tool_enable` 加载后调用：
-
-```json
-{}
-```
-
-该工具读取配置文件、校验全部条目，等待在途 MCP 调用完成后重建 MCP 连接，不重启
-聊天运行时。配置无效时返回 `invalid_mcp_config`，旧连接保持；某服务连接失败时返回
-`mcp_connect_failed` 和逐服务结果，其他成功服务仍可使用。返回 `servers` 包含服务名、
-能力说明、连接状态、可用工具名和错误类型。
-
-仅 MCP 文件变化时，dashboard 的现有 watcher 也会自动重载；最后仍调用
-`mcp_reload` 明确检查安装结果。当前对话会在下一轮更新工具目录，随后通过
-`tool_search` / `tool_enable` 加载新工具，继续原任务。不能仅凭依赖安装或 JSON 写入
-成功就报告工具可用。没有工具或筛选掉全部工具时，检查服务说明与 `enabled_tools`。
+确认 `mcp.json` 为合法 JSON 且每个服务都包含有效的 `description`、`command`/`url` 字段。
+Dashboard 的配置监听或下次 ACP Worker 会话启动时会自动加载更新后的 `mcp.json` 并透传给 ACP Agent；若需立即验证服务可用，可在本任务中直接通过命令行测试该 MCP 服务启动是否正常。不能仅凭依赖安装或 JSON 写入成功就报告工具可用。

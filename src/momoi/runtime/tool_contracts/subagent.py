@@ -43,66 +43,6 @@ SUBAGENT_MESSAGE = {
 }
 ARTIFACT_KINDS = ("image", "file", "video", "audio")
 MAX_ARTIFACTS = 10
-ARTIFACT_ITEM_SCHEMA = {
-    "type": "object",
-    "properties": {
-        "kind": {"enum": list(ARTIFACT_KINDS)},
-        "image_id": {"type": "string", "minLength": 1,
-                     "description": "图片库中的图片 id（如 MCP 工具返回的图片），仅 kind=image，与 path 二选一。"},
-        "path": {"type": "string", "minLength": 1,
-                 "description": "任务 workdir 内本地文件的绝对路径，与 image_id 二选一。"},
-        "label": {"type": "string", "minLength": 1, "maxLength": 200, "description": "简短说明，如“微博登录二维码”。"},
-    },
-    "required": ["kind", "label"],
-    "additionalProperties": False,
-}
-ARTIFACTS_PROPERTY = {
-    "type": "array", "minItems": 1, "maxItems": MAX_ARTIFACTS, "items": ARTIFACT_ITEM_SCHEMA,
-    "description": "需要交给派发者查看或转发给用户的图片、文件等产物；派发者会拿到可直接发送的附件引用。",
-}
-
-SUBAGENT_REPORT = {
-    "name": "subagent_report",
-    "description": (
-        "向派发者汇报，每次调用都会立即唤醒派发者。只在派发者或用户需要现在知道时调用，例如需要用户扫码、确认才能继续；普通进展不汇报，最终结果用 subagent_finish。"
-        "回答派发者的消息时，reply_to 填该消息的 id。"
-    ),
-    "input_schema": {"type": "object", "properties": {
-        "progress": {"type": "string", "minLength": 1, "maxLength": 1000},
-        "reply_to": {"type": "string", "minLength": 1},
-        "artifacts": ARTIFACTS_PROPERTY,
-    }, "required": ["progress"], "additionalProperties": False},
-}
-SUBAGENT_BLOCK = {
-    "name": "subagent_block",
-    "description": (
-        "缺少继续任务必需、自己又查不到的信息或用户操作时调用：说明缺什么，任务挂起并立即唤醒派发者。"
-        "挂起期间不消耗轮次；派发者回复后返回，回复以 <planner_message> 给出，据此继续原任务。"
-        "派发者可能直接取消任务；超时未回复时任务以 blocked 结束。"
-    ),
-    "input_schema": {"type": "object", "properties": {
-        "reason": {"type": "string", "minLength": 1, "maxLength": 1000,
-                   "description": "缺什么、为什么需要，以及已经完成的部分。"},
-        "timeout_seconds": {"type": "integer", "minimum": 30, "maximum": 900,
-                            "description": "最长等待秒数，默认 600。"},
-        "artifacts": ARTIFACTS_PROPERTY,
-    }, "required": ["reason"], "additionalProperties": False},
-}
-SUBAGENT_FINISH = {
-    "name": "subagent_finish",
-    "description": (
-        "提交任务最终结果并结束。summary 写派发者需要的结论、关键数据和来源，区分已验证和未确认的内容；"
-        "需要原文时在 output_refs 附上工具结果的 result_ref。无法完成时用 failed 说明原因；缺少信息、需要派发者补充时用 subagent_block，不要结束。"
-    ),
-    "input_schema": {"type": "object", "properties": {
-        "outcome": {"enum": ["succeeded", "failed"]},
-        "summary": {"type": "string", "minLength": 1, "maxLength": 6000},
-        "output_refs": {"type": "array", "maxItems": 20, "items": {"type": "string"}},
-        "artifacts": ARTIFACTS_PROPERTY,
-    }, "required": ["outcome", "summary", "output_refs"], "additionalProperties": False},
-}
 
 PLANNER_SUBAGENT_TOOLS = [CREATE_SUBAGENT, SUBAGENT_STATUS, SUBAGENT_MESSAGE, SUBAGENT_CANCEL]
-WORKER_SUBAGENT_TOOLS = [SUBAGENT_REPORT, SUBAGENT_BLOCK, SUBAGENT_FINISH]
 PLANNER_SUBAGENT_TOOL_NAMES = frozenset(spec["name"] for spec in PLANNER_SUBAGENT_TOOLS)
-WORKER_SUBAGENT_TOOL_NAMES = frozenset(spec["name"] for spec in WORKER_SUBAGENT_TOOLS)

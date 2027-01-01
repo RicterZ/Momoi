@@ -1,38 +1,6 @@
 from typing import Any
 
 
-def tool_search_spec() -> dict[str, Any]:
-    return {
-        "name": "tool_search",
-        "description": "按 system 工具索引中的服务名、服务描述或具体工具名与描述关键词查找工具，返回候选名称和描述。选定后调用 tool_enable 加载完整参数，再使用工具。",
-        "input_schema": {
-            "type": "object",
-            "properties": {
-                "query": {"type": "string", "minLength": 1, "description": "服务名、服务描述关键词、工具名或工具描述关键词。"},
-                "limit": {"type": "integer", "minimum": 1, "maximum": 20, "default": 5, "description": "最多返回的候选数，默认 5。"},
-            },
-            "required": ["query"],
-            "additionalProperties": False,
-        },
-    }
-
-
-TOOL_ENABLE_SPEC = {
-    "name": "tool_enable",
-    "description": "按精确工具名批量加载内置或 MCP 工具的完整参数。可使用 tool_search 返回的名称或已知名称；重复加载去重。启用状态仅在当前 Worker 任务内有效。",
-    "input_schema": {
-        "type": "object",
-        "properties": {
-            "tools": {"type": "array", "minItems": 1, "maxItems": 20,
-                      "items": {"type": "string", "minLength": 1},
-                      "description": "要加载的精确工具名列表。"},
-        },
-        "required": ["tools"],
-        "additionalProperties": False,
-    },
-}
-
-
 READ_TOOL_RESULT_SPEC: dict[str, Any] = {
     "name": "read_tool_result",
     "description": (
@@ -55,13 +23,6 @@ READ_TOOL_RESULT_SPEC: dict[str, Any] = {
         "required": ["result_ref"],
         "additionalProperties": False,
     },
-}
-
-
-MCP_RELOAD_SPEC = {
-    "name": "mcp_reload",
-    "description": "修改 MCP 配置文件后，校验并重载 MCP 服务连接，不重启聊天运行时。返回连接状态、工具名称和失败原因；配置无效时保留当前连接。",
-    "input_schema": {"type": "object", "properties": {}, "additionalProperties": False},
 }
 
 

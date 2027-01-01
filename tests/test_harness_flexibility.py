@@ -95,7 +95,7 @@ def test_heartbeat_completes_only_after_successful_activity(daemon):
     assert daemon.store._db.execute("SELECT state FROM turns WHERE id=?", (turn_id,)).fetchone()[0] == "completed"
 
 
-@pytest.mark.parametrize("stage", ["owner", "heartbeat", "webhook", "goal", "subagent"])
+@pytest.mark.parametrize("stage", ["owner", "heartbeat", "webhook", "goal"])
 def test_hidden_delivery_tools_cannot_bypass_replyer(stage):
     harness = TurnHarness.for_stage(stage)
     if harness.spec.first_tool:

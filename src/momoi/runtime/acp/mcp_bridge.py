@@ -1,0 +1,97 @@
+"""Translate Momoi MCP server configurations into ACP mcpServers entries."""
+
+from __future__ import annotations
+
+import logging
+import re
+from typing import Any
+
+from ...mcp.config import expand_mcp_value
+from ...observability.events import log_event
+
+logger = logging.getLogger("momoi.runtime.acp")
+
+_MCP_CLIENT_ERROR_RE = re.compile(r"mcp-client\(([^)]+)\)")
+
+
+def build_acp_mcp_servers(servers: dict[str, dict[str, Any]] | None) -> list[dict[str, Any]]:
+    """Convert validated Momoi MCP configs to ACP session/new mcpServers entries.
+
+    Servers whose environment variable expansion fails are skipped with a warning
+    so one misconfigured server does not block the entire Worker session.
+    """
+    if not servers:
+        return []
+    result: list[dict[str, Any]] = []
+    for name, raw in servers.items():
+        if not isinstance(raw, dict) or raw.get("disabled", False):
+            continue
+        try:
+            entry = _translate_server(name, raw)
+        except ValueError as error:
+            log_event(
+                logger,
+                logging.WARNING,
+                "acp_mcp_server_config_skipped",
+                server=name,
+                reason=str(error),
+            )
+            continue
+        if entry is not None:
+            result.append(entry)
+    return result
+
+
+def _translate_server(name: str, config: dict[str, Any]) -> dict[str, Any] | None:
+    command = config.get("command")
+    url = config.get("url") or config.get("baseUrl") or config.get("serverUrl")
+    if isinstance(command, str) and command.strip():
+        expanded_cmd = expand_mcp_value(command.strip())
+        expanded_args = [expand_mcp_value(str(arg)) for arg in (config.get("args") or [])]
+        raw_env = config.get("env") or {}
+        expanded_env = [
+            {"name": str(key), "value": expand_mcp_value(str(val))}
+            for key, val in raw_env.items()
+        ]
+        return {
+            "name": name,
+            "command": expanded_cmd,
+            "args": expanded_args,
+            "env": expanded_env,
+        }
+    if isinstance(url, str) and url.strip():
+        expanded_url = expand_mcp_value(url.strip())
+        raw_headers = config.get("headers") or {}
+        expanded_headers = [
+            {"name": str(key), "value": expand_mcp_value(str(val))}
+            for key, val in raw_headers.items()
+        ]
+        return {
+            "type": "http",
+            "name": name,
+            "url": expanded_url,
+            "headers": expanded_headers,
+        }
+    return None
+
+
+def extract_failed_mcp_server(error_message: str) -> str | None:
+    """Extract the MCP server name from an ACP session/new connection error."""
+    match = _MCP_CLIENT_ERROR_RE.search(error_message)
+    return match.group(1) if match else None
+
+
+def read_only_mcp_tools(servers: dict[str, dict[str, Any]] | None) -> set[str]:
+    """Collect configured readOnlyTools across all enabled MCP servers."""
+    names: set[str] = set()
+    if not servers:
+        return names
+    for server_name, config in servers.items():
+        if not isinstance(config, dict) or config.get("disabled", False):
+            continue
+        for tool in config.get("readOnlyTools") or []:
+            if isinstance(tool, str) and tool.strip():
+                names.add(tool.strip())
+                names.add(f"{server_name}__{tool.strip()}")
+                names.add(f"mcp__{server_name}__{tool.strip()}")
+    return names

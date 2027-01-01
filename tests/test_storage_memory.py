@@ -2088,7 +2088,7 @@ class StorageMemoryTest(unittest.TestCase):
             recovered.close()
 
         self.assertEqual(
-            BuiltinTools.capability(ToolCall("get", "web_fetch", {"url": "http://x"})),
+            BuiltinTools.capability(ToolCall("get", "read_file", {"path": "x"})),
             "read",
         )
         self.assertEqual(

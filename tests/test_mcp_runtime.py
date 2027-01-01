@@ -10,7 +10,6 @@ from momoi.config.manager import ConfigurationManager
 from momoi.config.workspace import atomic_write, bootstrap
 from momoi.mcp.manager import MCPManager
 from momoi.models import AgentReply, ToolCall
-from momoi.runtime.agent.runtime_tools import enable_tools
 from momoi.runtime.agent.tool_surface import ToolSurface
 from momoi.runtime.supervisor import RuntimeSupervisor
 from tests.test_dashboard_configuration import FakeDaemon, LLM
@@ -101,17 +100,11 @@ class MCPRuntimeTest(unittest.IsolatedAsyncioTestCase):
         servers = {name: {"description": f"{name} tools", **config} for name, config in servers.items()}
         atomic_write(self.configuration.mcp_path(), json.dumps({"mcpServers": servers}))
 
-    async def test_mcp_reload_keeps_runtime_and_rebuilds_catalog_and_enable_schema(self):
+    async def test_mcp_reload_keeps_runtime_and_rebuilds_catalog(self):
         self.write({name: {"command": name} for name in ("stable", "changed", "removed")})
         await self.runtime.apply()
         first = self.runtime.daemon
         first_sessions = list(self.opened)
-        tools = first.surface.conversation_specs()
-        enabled = enable_tools(ToolCall("enable", "tool_enable", {"tools": ["mcp__removed__work"]}),
-                               enable_tool_groups=first.surface.mcp_server_groups(), tools=tools,
-                               tool_surface=first.surface)
-        self.assertTrue(enabled["ok"])
-        self.assertIn("mcp__removed__work", {spec["name"] for spec in tools})
 
         self.write({
             "stable": {"command": "stable"},
@@ -127,16 +120,8 @@ class MCPRuntimeTest(unittest.IsolatedAsyncioTestCase):
         current = self.runtime.daemon
         self.assertIs(current, first)
         specs = {spec["name"]: spec for spec in current.surface.conversation_specs()}
-        index = current.surface.tool_index("worker")
-        for name in ("changed", "new group", "stable"):
-            self.assertIn(f"- {name}:", index)
-        self.assertIn("Updated description", index)
-        self.assertNotIn("- removed:", index)
-        self.assertNotIn("mcp__", index)
         self.assertEqual(current.mcp.configs["changed"]["description"], "Updated description")
         self.assertNotIn("mcp__removed__work", specs)
-        changed = current.surface.mcp_server_groups()["changed"][0]
-        self.assertEqual(changed["input_schema"]["properties"]["value"]["type"], "integer")
         self.assertFalse(current.mcp.has_tool("mcp__removed__work"))
         self.assertTrue(current.mcp.has_tool("mcp__new_group__work"))
         self.assertEqual(len(self.opened), 6)  # Unchanged servers also reconnect.
@@ -149,7 +134,6 @@ class MCPRuntimeTest(unittest.IsolatedAsyncioTestCase):
         await self.runtime.apply()
         empty = {spec["name"]: spec for spec in self.runtime.daemon.surface.conversation_specs()}
         self.assertNotIn("tool_search", empty)
-        self.assertIn("tool_search", {spec["name"] for spec in self.runtime.daemon.surface.worker_specs()})
         self.assertNotIn("tool_groups", empty["heartbeat_begin"]["input_schema"]["properties"])
 
     async def test_invalid_file_preserves_runtime_and_connection_failure_allows_startup(self):
@@ -178,7 +162,7 @@ class MCPRuntimeTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.runtime.applied_revision, self.configuration.revision())
         self.assertEqual(self.runtime.error, "")
         restored = self.runtime.daemon
-        self.assertEqual(set(restored.surface.mcp_server_groups()), {"before", "after"})
+        self.assertEqual(set(restored.mcp._sessions), {"before", "after"})
         for name in ("before", "after"):
             self.assertTrue((await restored.mcp.call(f"mcp__{name}__work", {}))["ok"])
         self.assertNotIn("broken", restored.mcp._workers)
@@ -231,65 +215,6 @@ class MCPRuntimeTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("private connection details", str(result))
         self.assertTrue(all(session in self.closed for session in before))
         self.assertEqual(manager.generation, 1)
-
-    async def test_worker_installs_reloads_and_calls_new_tool_in_same_turn(self):
-        from unittest.mock import AsyncMock
-        from momoi.runtime import MomoiDaemon
-        from momoi.models import ProviderResponse
-        daemon = MomoiDaemon(self.configuration.validate())
-        self.addCleanup(daemon.store.close)
-        daemon.store.create_subagent_task("source-turn", next(iter(daemon.channels)), "安装工具", "安装并调用新的 MCP 工具")
-        task = daemon.store.claim_subagent_task()
-        daemon._request_webhook_turn = AsyncMock(return_value=AgentReply([]))
-        test = self
-
-        class Provider:
-            calls = 0
-
-            async def complete(self, system, messages, tools, **_):
-                self.calls += 1
-                names = {spec["name"] for spec in tools}
-                if self.calls == 1:
-                    test.assertIn("mcp-install", str(system))
-                    test.assertNotIn("reply", names)
-                    call = ToolCall("load-workflow", "skill_load", {"name": "mcp-install"})
-                elif self.calls == 2:
-                    test.assertIn("PowerShell", str(messages))
-                    test.assertIn("tools/mcp", str(messages))
-                    test.assertNotIn("mcp_reload", names)
-                    call = ToolCall("enable-reload", "tool_enable", {"tools": ["mcp_reload"]})
-                elif self.calls == 3:
-                    test.write({"added": {"command": "working", "description": "查询新增数据"}})
-                    call = ToolCall("reload", "mcp_reload", {})
-                elif self.calls == 4:
-                    test.assertTrue(any("查询新增数据" in str(item) for item in messages))
-                    call = ToolCall("find", "tool_search", {"query": "查询新增数据"})
-                elif self.calls == 5:
-                    test.assertIn("mcp__added__work", str(messages))
-                    call = ToolCall("enable-new", "tool_enable", {"tools": ["mcp__added__work"]})
-                elif self.calls == 6:
-                    test.assertIn("mcp__added__work", names)
-                    call = ToolCall("use-new", "mcp__added__work", {})
-                else:
-                    test.assertEqual(self.calls, 7)
-                    test.assertIn("result", str(messages))
-                    call = ToolCall("finish", "subagent_finish",
-                                    {"outcome": "succeeded", "summary": "已安装并调用", "output_refs": []})
-                return ProviderResponse([], [call])
-
-        provider = Provider()
-        daemon.provider = provider
-        async with daemon.mcp:
-            await daemon._run_subagent_task(task)
-            await asyncio.gather(*daemon._subagent_wakeups)
-        self.assertEqual(provider.calls, 7)
-        finished = daemon.store.subagent_task(task["id"])
-        self.assertEqual((finished["status"], finished["summary"]), ("succeeded", "已安装并调用"))
-        self.assertIsNotNone(finished["notified_at"])
-        prompt = daemon._request_webhook_turn.await_args
-        self.assertIn("已安装并调用", prompt.args[0])
-        self.assertEqual(prompt.kwargs["parent_turn_id"], finished["turn_id"])
-        self.assertEqual(prompt.kwargs["contract"], "subagent")
 
     async def test_reload_waits_for_inflight_call(self):
         self.write({"before": {"command": "working"}})
@@ -403,50 +328,6 @@ class MCPRuntimeTest(unittest.IsolatedAsyncioTestCase):
             await asyncio.wait_for(manager.__aexit__(), 1)
         self.assertEqual(manager._workers, {})
         self.assertEqual(manager.errors, {})
-
-
-def test_brave_web_search_is_visible_without_enabling_other_group_tools():
-    web = {"name": "mcp__brave-search__brave_web_search", "description": "Search",
-           "input_schema": {"type": "object", "properties": {}}}
-    local = {**web, "name": "mcp__brave-search__brave_local_search"}
-    mcp = SimpleNamespace(tool_specs=[local, web], configs={},
-                          tool_group=lambda name: "brave-search")
-    surface = ToolSurface(mcp, {})
-    tools = surface.worker_specs()
-    names = [spec["name"] for spec in tools]
-    assert names.count(web["name"]) == 1
-    assert local["name"] not in names
-    assert web["name"] not in {spec["name"] for spec in surface.conversation_specs()}
-    for stage in ("owner", "heartbeat", "goal"):
-        assert web["name"] not in surface.permitted_names(stage)
-    added = surface.append_visible(tools, surface.mcp_server_groups()["brave-search"])
-    assert added == [local["name"]]
-    assert sum(spec["name"] == web["name"] for spec in tools) == 1
-    assert [spec["name"] for spec in tools[:-1]] == names
-    assert tools[-1]["name"] == local["name"]
-
-    mcp.tool_specs = []
-    assert web["name"] not in {spec["name"] for spec in surface.worker_specs()}
-
-
-def test_reload_is_deferred_and_discoverable_before_first_install(tmp_path):
-    from momoi.runtime.agent.runtime_tools import search_tools
-    manager = MCPManager(tmp_path / "mcp.json", servers={})
-    surface = ToolSurface(manager, {})
-    tools = surface.worker_specs()
-    assert "mcp_reload" not in {spec["name"] for spec in tools}
-    assert "builtin_mcp_management" in surface.tool_index("worker")
-    assert "builtin_mcp_management" not in surface.tool_index()
-    groups = surface.discovery_groups("worker")
-    found = search_tools(ToolCall("find", "tool_search", {"query": "mcp_reload"}),
-                         enable_tool_groups=groups, tool_surface=surface)
-    assert found["tools"][0]["name"] == "mcp_reload"
-    result = enable_tools(ToolCall("enable", "tool_enable", {"tools": ["mcp_reload"]}),
-                          enable_tool_groups=groups, tools=tools, tool_surface=surface)
-    assert result["ok"]
-    assert "mcp_reload" in {spec["name"] for spec in tools}
-    assert "mcp_reload" not in surface.permitted_names("owner")
-    assert "mcp_reload" not in surface.permitted_names("webhook")
 
 
 def test_description_is_required_even_for_disabled_servers():

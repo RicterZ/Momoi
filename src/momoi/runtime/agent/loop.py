@@ -106,10 +106,6 @@ class AgentLoop:
         observed_input_ids = {event.event_id for event in current_events}
         llm_round = 0
         stage = execution.stage
-        tool_role = "worker" if stage == "subagent" else "planner"
-        enable_tool_groups = self.tool_surface.discovery_groups(tool_role)
-        mcp_generation = getattr(self.tool_surface.mcp, "generation", 0)
-        mcp_names = {spec["name"] for spec in self.tool_surface.mcp.tool_specs}
         permitted_tools = execution.permitted_tools
         if workflow is not None and workflow.stage != stage:
             raise ValueError("workflow and execution stages do not match")
@@ -180,20 +176,6 @@ class AgentLoop:
                 self.store.append_turn_journal(turn_id, "yielded_to_owner", {"round": llm_round})
                 log_event(logger, logging.INFO, "turn_yielded", stage=stage, turn_id=turn_id, round=llm_round)
                 return AgentReply([], yielded=True)
-            generation = getattr(self.tool_surface.mcp, "generation", 0)
-            if generation != mcp_generation:
-                enable_tool_groups = self.tool_surface.discovery_groups(tool_role)
-                catalog = {spec["name"]: spec for specs in enable_tool_groups.values() for spec in specs}
-                tools[:] = [catalog.get(spec["name"], spec) for spec in tools
-                            if spec["name"] not in mcp_names or spec["name"] in catalog]
-                new_mcp_names = {spec["name"] for spec in self.tool_surface.mcp.tool_specs}
-                if permitted_tools is not None and not circuit_reason and "mcp_reload" in permitted_tools:
-                    permitted_tools = frozenset((permitted_tools - mcp_names) | new_mcp_names)
-                    harness.permitted_tool_names = permitted_tools
-                mcp_names, mcp_generation = new_mcp_names, generation
-                messages.append({"role": "user", "content":
-                    "<runtime_directives>\nMCP 工具目录已更新：\n"
-                    + self.tool_surface.tool_index(tool_role) + "\n</runtime_directives>"})
             if circuit_reason:
                 if circuit_rounds >= 3:
                     if "reply" in harness.completed_tools:
@@ -484,7 +466,6 @@ class AgentLoop:
                     messages=messages,
                     request_tools=request_tools,
                     tools=tools,
-                    enable_tool_groups=enable_tool_groups,
                     current_events=current_events,
                     draft=draft,
                     harness=harness,

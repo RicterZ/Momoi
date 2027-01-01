@@ -1,8 +1,10 @@
 import asyncio
 import logging
+import os
 from collections import deque
 from dataclasses import replace
 from typing import Any
+from urllib.parse import urlsplit
 
 from ..tools.agenda import AgendaTools
 from ..integrations.contracts.tts import TTSProvider
@@ -29,6 +31,7 @@ from .agent.model_round import ModelRoundRunner
 from .agent.tool_batch import ToolBatchExecutor
 from .agent.tool_executor import ToolExecutor, artifact_root, tool_result_root
 from .agent.tool_surface import ToolSurface
+from .acp import AcpClient
 from .dispatch import AgentWorker, CommandRouter, OutboxWorker, Scheduler
 from .turns import TurnRunner
 from .workflows.owner import OwnerUpdateController
@@ -115,13 +118,9 @@ class MomoiDaemon(
         self.memory_tools = MemoryTools(
             self.store, self.semantic_recall, memory=self.memory,
         )
-        from ..tools.deepseek_web import deepseek_web_key
         self.builtin_tools = BuiltinTools(
             config.workspace or config.database.parent,
             private_roots=(tool_result_root(config),),
-            deepseek_api_key=deepseek_web_key(config.providers),
-            exec_enabled=config.exec_enabled,
-            deepseek_web_enabled=config.deepseek_web_enabled and bool(deepseek_web_key(config.providers)),
         )
         created = (
             (channel,)
@@ -166,16 +165,23 @@ class MomoiDaemon(
                                      (self._reply_provider, "llm")):
             if provider is not None:
                 self._attach_provider_sinks(provider, accounting, self.services.pricing_for(capability), vision_pricing)
-        self.mcp = MCPManager(config.mcp_config, servers=config.mcp_servers, connect_in_background=True)
+        self.mcp = MCPManager(
+            config.mcp_config,
+            servers=config.mcp_servers,
+            connect_in_background=True,
+            managed_by_acp=True,
+        )
+        self.acp_worker = AcpClient(
+            config.worker.command,
+            config.worker.args,
+            env=self._build_acp_env(config),
+        )
         self.tool_surface = ToolSurface(
             self.mcp,
             self.channels,
             voice_enabled=self.services.tts is not None,
-            exec_enabled=config.exec_enabled,
-            deepseek_web_enabled=config.deepseek_web_enabled and bool(deepseek_web_key(config.providers)),
             emotion_catalog=lambda: bool(self.store.emotion_context().strip()),
             store=self.store,
-            skills=self.builtin_tools.skills,
             affinity_enabled=lambda: self.config.affinity_enabled,
         )
         self.delivery_policy = DeliveryPolicy(config, self.store)
@@ -274,6 +280,26 @@ class MomoiDaemon(
             else None
         )
 
+    @staticmethod
+    def _build_acp_env(config: AppConfig) -> dict[str, str]:
+        env = dict(config.worker.env)
+        if "DSH_HOME" not in env and "DSH_HOME" not in os.environ:
+            env["DSH_HOME"] = str(((config.workspace or config.database.parent) / "dsh").resolve())
+        if "DEEPSEEK_API_KEY" not in env and "DEEPSEEK_API_KEY" not in os.environ:
+            for capability in ("background", "balance", "llm"):
+                if not config.providers.enabled(capability):
+                    continue
+                options = config.providers.options_for(capability)
+                host = urlsplit(str(options.get("base_url") or "")).hostname
+                if host == "api.deepseek.com" or (
+                    capability == "balance" and config.providers.adapter_for(capability) == "deepseek"
+                ):
+                    key = options.get("api_key")
+                    if isinstance(key, str) and key.strip():
+                        env["DEEPSEEK_API_KEY"] = key.strip()
+                        break
+        return env
+
     @property
     def reply_provider(self):
         return getattr(self, "_reply_provider", None) or self.provider
@@ -302,7 +328,7 @@ class MomoiDaemon(
         for event in self.store.pending_events():
             self.incoming.put_nowait(event)
         try:
-            async with self.mcp, self.services:
+            async with self.mcp, self.acp_worker, self.services:
                 tasks: list[asyncio.Task[None]] = []
                 async with asyncio.TaskGroup() as group:
                     tasks.extend(

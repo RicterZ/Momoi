@@ -30,7 +30,7 @@ def test_progress_reminder_counts_calls_and_resets_on_successful_reply(tmp_path,
         nonlocal state, serial, now
         serial += 1
         calls = [ToolCall(f"{serial}-{index}", name,
-                          {"url": "https://example.com"} if name == "web_fetch" else {})
+                          {"path": "note.txt"} if name == "read_file" else {})
                  for index, name in enumerate(names)]
         response = ProviderResponse([
             {"type": "tool_use", "id": call.id, "name": call.name, "input": call.arguments}
@@ -38,8 +38,8 @@ def test_progress_reminder_counts_calls_and_resets_on_successful_reply(tmp_path,
         ], calls)
         request = ToolBatchRequest(
             response=response, messages=messages,
-            request_tools=[{"name": name} for name in {"web_fetch", "reply"}],
-            tools=[], enable_tool_groups={}, current_events=[], draft=TurnDraft(),
+            request_tools=[{"name": name} for name in {"read_file", "reply"}],
+            tools=[], current_events=[], draft=TurnDraft(),
             harness=harness, execution=TurnExecutionSpec(stage), source_event_id="",
             turn_id="progress", call_id=f"round-{serial}", round_number=serial,
             delivery_channel=daemon.channel, heartbeat_owner_event_revision=None,
@@ -76,24 +76,24 @@ def test_progress_reminder_counts_calls_and_resets_on_successful_reply(tmp_path,
         return notices
 
     async def run():
-        assert not await batch(["web_fetch", "web_fetch"])
-        assert not await batch(["web_fetch"], paused=True)
+        assert not await batch(["read_file", "read_file"])
+        assert not await batch(["read_file"], paused=True)
         assert state.calls_since_reply == (2 if stage == "owner" and not sidecar else 0)
-        notices = await batch(["web_fetch"], ok=False)
+        notices = await batch(["read_file"], ok=False)
         assert bool(notices) == (stage == "owner" and not sidecar)
-        assert not await batch(["web_fetch", "web_fetch"])
-        assert bool(await batch(["web_fetch"])) == (stage == "owner" and not sidecar)
+        assert not await batch(["read_file", "read_file"])
+        assert bool(await batch(["read_file"])) == (stage == "owner" and not sidecar)
         # Crossing several thresholds in a parallel batch still produces one notice.
-        notices = await batch(["web_fetch"] * 7)
+        notices = await batch(["read_file"] * 7)
         assert len(notices) == (1 if stage == "owner" and not sidecar else 0)
         assert not await batch(["reply"])
         assert state.calls_since_reply == 0
         assert state.since_reply_started_at is None
         assert state.last_reminder_calls == 0
-        assert not await batch(["web_fetch", "web_fetch"])
+        assert not await batch(["read_file", "read_file"])
         assert not await batch(["reply"], ok=False)
-        assert bool(await batch(["web_fetch"])) == (stage == "owner" and not sidecar)
-        assert not await batch(["web_fetch"] * 3 + ["reply"])
+        assert bool(await batch(["read_file"])) == (stage == "owner" and not sidecar)
+        assert not await batch(["read_file"] * 3 + ["reply"])
         assert state.calls_since_reply == 0
         rows = daemon.store._db.execute(
             "SELECT payload_json FROM turn_journal WHERE turn_id=? AND item_type='runtime_notice'",
@@ -101,7 +101,7 @@ def test_progress_reminder_counts_calls_and_resets_on_successful_reply(tmp_path,
         ).fetchall()
         assert len(rows) == (4 if stage == "owner" and not sidecar else 0)
         assert all(json.loads(row[0])["type"] == "reply_progress_reminder" for row in rows)
-        assert not await batch(["web_fetch", "web_fetch"])
+        assert not await batch(["read_file", "read_file"])
         assert state.calls_since_reply == (2 if stage == "owner" and not sidecar else 0)
 
     try:
@@ -126,7 +126,7 @@ def test_progress_reminder_waits_for_elapsed_time_on_fast_tools(tmp_path):
         nonlocal state, serial, now
         serial += 1
         calls = [ToolCall(f"{serial}-{index}", name,
-                          {"url": "https://example.com"} if name == "web_fetch" else {})
+                          {"path": "note.txt"} if name == "read_file" else {})
                  for index, name in enumerate(names)]
         response = ProviderResponse([
             {"type": "tool_use", "id": call.id, "name": call.name, "input": call.arguments}
@@ -134,8 +134,8 @@ def test_progress_reminder_waits_for_elapsed_time_on_fast_tools(tmp_path):
         ], calls)
         request = ToolBatchRequest(
             response=response, messages=messages,
-            request_tools=[{"name": name} for name in {"web_fetch", "reply"}],
-            tools=[], enable_tool_groups={}, current_events=[], draft=TurnDraft(),
+            request_tools=[{"name": name} for name in {"read_file", "reply"}],
+            tools=[], current_events=[], draft=TurnDraft(),
             harness=harness, execution=TurnExecutionSpec("owner"), source_event_id="",
             turn_id="fast-progress", call_id=f"round-{serial}", round_number=serial,
             delivery_channel=daemon.channel, heartbeat_owner_event_revision=None,
@@ -166,12 +166,12 @@ def test_progress_reminder_waits_for_elapsed_time_on_fast_tools(tmp_path):
 
     async def run():
         # Three fast read calls (< 5s cumulative) should not trigger a premature reminder.
-        assert not await batch(["web_fetch", "web_fetch", "web_fetch"], elapsed_step=0.6)
+        assert not await batch(["read_file", "read_file", "read_file"], elapsed_step=0.6)
         assert state.calls_since_reply == 3
         assert state.last_reminder_calls == 0
 
         # Once cumulative elapsed time crosses 5s, the next non-reply call triggers the reminder.
-        notices = await batch(["web_fetch"], elapsed_step=5.0)
+        notices = await batch(["read_file"], elapsed_step=5.0)
         assert len(notices) == 1
         assert state.calls_since_reply == 4
         assert state.last_reminder_calls == 4
@@ -183,7 +183,7 @@ def test_progress_reminder_waits_for_elapsed_time_on_fast_tools(tmp_path):
         assert state.last_reminder_calls == 0
 
         # Another fast 3-call burst stays silent.
-        assert not await batch(["web_fetch", "web_fetch", "web_fetch"], elapsed_step=0.8)
+        assert not await batch(["read_file", "read_file", "read_file"], elapsed_step=0.8)
         assert state.calls_since_reply == 3
 
     try:

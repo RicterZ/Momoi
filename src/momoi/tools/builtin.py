@@ -1,20 +1,14 @@
 import asyncio
 import glob
 import hashlib
-import math
 import os
 import shutil
 import tempfile
 from pathlib import Path
 from typing import Any
 
-from .web_fetch import web_fetch
-from ..skills import Skills
-
 from ..models import ToolCall
-from .contracts.builtin import BASH_REPLACED_TOOLS, BUILTIN_TOOL_SPECS, builtin_tool_enabled
-from .process import run_process
-from ..platform.shell import shell_argv
+from .contracts.builtin import BUILTIN_TOOL_SPECS
 
 
 class BuiltinTools:
@@ -23,9 +17,6 @@ class BuiltinTools:
         workspace: Path | None = None,
         *,
         private_roots: tuple[Path, ...] = (),
-        exec_enabled: bool = False,
-        deepseek_web_enabled: bool = False,
-        deepseek_api_key: str = "",
     ) -> None:
         self.workspace = (
             workspace.expanduser().resolve() if workspace is not None else Path.cwd()
@@ -33,10 +24,6 @@ class BuiltinTools:
         self.private_roots = tuple(
             path.expanduser().resolve() for path in private_roots
         )
-        self.exec_enabled = exec_enabled
-        self.deepseek_web_enabled = deepseek_web_enabled
-        self.deepseek_api_key = deepseek_api_key
-        self.skills = Skills(self.workspace)
 
     def resolve_path(self, value: object) -> Path:
         path = Path(str(value or "")).expanduser()
@@ -67,42 +54,19 @@ class BuiltinTools:
 
     @staticmethod
     def capability(call: ToolCall) -> str:
-        if call.name in {"read_file", "list_dir", "glob_files", "skill_load"}:
+        if call.name in {"read_file", "list_dir", "glob_files"}:
             return "read"
         if call.name in {
             "write_file",
             "makedirs",
             "move_file",
             "delete_file",
-            "skill_install", "skill_uninstall",
         }:
             return "write"
-        if call.name in {"web_fetch", "search_web", "fetch_web"}:
-            return "read"
         return "external_effect"
 
     async def execute(self, call: ToolCall) -> dict[str, Any]:
         try:
-            if call.name not in BASH_REPLACED_TOOLS and not builtin_tool_enabled(
-                call.name, exec_enabled=self.exec_enabled, deepseek_web_enabled=self.deepseek_web_enabled,
-            ):
-                return {"ok": False, "error": "tool_not_allowed"}
-            if call.name in {"search_web", "fetch_web"}:
-                from .deepseek_web import deepseek_web
-                return await deepseek_web(call.name, call.arguments, self.deepseek_api_key)
-            if call.name == "skill_load":
-                return await asyncio.to_thread(self.skills.load, call.arguments.get("name"))
-            if call.name == "skill_install":
-                source = call.arguments.get("source")
-                if isinstance(source, str) and not source.startswith("https://"):
-                    source = str(self.resolve_path(source))
-                return await self.skills.install(source, call.arguments.get("subdirectory", "."), call.arguments.get("ref"))
-            if call.name == "skill_uninstall":
-                return await asyncio.to_thread(self.skills.uninstall, call.arguments.get("name"))
-            if call.name == "exec":
-                return await self._exec(call.arguments)
-            if call.name == "web_fetch":
-                return await web_fetch(call.arguments)
             if call.name == "read_file":
                 return await asyncio.to_thread(self._read_file, call.arguments)
             if call.name == "list_dir":
@@ -124,20 +88,6 @@ class BuiltinTools:
                 "error": type(error).__name__,
                 "message": str(error)[:1000],
             }
-
-    async def _exec(self, arguments: dict[str, Any]) -> dict[str, Any]:
-        command = arguments.get("command")
-        if not isinstance(command, str) or not command.strip():
-            raise ValueError("command must be a nonempty string")
-        timeout = arguments.get("timeout_seconds", 30)
-        if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not math.isfinite(timeout) or not 0.1 <= timeout <= 120:
-            raise ValueError("timeout_seconds must be between 0.1 and 120")
-        cwd = self.resolve_path(arguments.get("cwd"))
-        try:
-            result = await run_process(shell_argv(command), cwd=cwd, timeout=timeout)
-        except TimeoutError:
-            return {"ok": False, "error": "exec_timeout"}
-        return {"ok": result["exit_code"] == 0, **result}
 
     def _read_file(self, arguments: dict[str, Any]) -> dict[str, Any]:
         path = self.resolve_path(arguments.get("path"))

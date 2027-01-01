@@ -1539,107 +1539,82 @@ class ProvidersToolsAsyncTest(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_builtin_http_file_patch_tools(self) -> None:
-        async def endpoint(_: web.Request) -> web.Response:
-            return web.Response(text="inner-network-ok")
-
-        async def large_endpoint(_: web.Request) -> web.Response:
-            return web.Response(body=b"x" * 200_001, content_type="text/plain")
-
-        server = TestServer(web.Application())
-        server.app.router.add_get("/status", endpoint)
-        server.app.router.add_get("/large", large_endpoint)
-        await server.start_server()
-        try:
-            tools = BuiltinTools()
-            response = await tools.execute(
-                ToolCall("web_fetch-1", "web_fetch", {"url": str(server.make_url("/status"))})
+        with tempfile.TemporaryDirectory() as directory:
+            workspace_tools = BuiltinTools(Path(directory))
+            path = Path(directory) / "note.txt"
+            written = await workspace_tools.execute(
+                ToolCall(
+                    "write-1",
+                    "write_file",
+                    {"path": "note.txt", "content": "old\n"},
+                )
             )
-            self.assertTrue(response["ok"])
-            self.assertEqual(response["content"], "inner-network-ok")
-            large = await tools.execute(
-                ToolCall("web_fetch-large", "web_fetch", {"url": str(server.make_url("/large")), "max_chars": 200000})
+            self.assertTrue(written["ok"])
+            read = await workspace_tools.execute(
+                ToolCall("read-1", "read_file", {"path": "note.txt"})
             )
-            self.assertTrue(large["truncated"])
-            self.assertEqual(len(large["content"]), 200_000)
-
-            with tempfile.TemporaryDirectory() as directory:
-                workspace_tools = BuiltinTools(Path(directory))
-                path = Path(directory) / "note.txt"
-                written = await workspace_tools.execute(
-                    ToolCall(
-                        "write-1",
-                        "write_file",
-                        {"path": "note.txt", "content": "old\n"},
-                    )
+            self.assertEqual(read["lines"], [{"line": 1, "text": "old\n"}])
+            self.assertEqual(read["content_offset"], 0)
+            self.assertIsNone(read["next_content_offset"])
+            path.write_text("first\nsecond\n", encoding="utf-8")
+            continued = await workspace_tools.execute(
+                ToolCall(
+                    "read-2",
+                    "read_file",
+                    {"path": "note.txt", "content_offset": 3},
                 )
-                self.assertTrue(written["ok"])
-                read = await workspace_tools.execute(
-                    ToolCall("read-1", "read_file", {"path": "note.txt"})
+            )
+            self.assertEqual(continued["lines"], [
+                {"line": 1, "text": "st\n"},
+                {"line": 2, "text": "second\n"},
+            ])
+            self.assertEqual(continued["content_offset"], 3)
+            self.assertNotIn("start_line", continued)
+            self.assertNotIn("end_line", continued)
+            path.write_text("old\n", encoding="utf-8")
+            listed = await workspace_tools.execute(
+                ToolCall("list-1", "list_dir", {"path": "."})
+            )
+            self.assertTrue(listed["ok"], listed)
+            self.assertEqual(
+                [entry["name"] for entry in listed["entries"]],
+                ["note.txt"],
+            )
+            self.assertEqual(listed["entries"][0]["type"], "file")
+            made = await workspace_tools.execute(
+                ToolCall("mkdir-1", "makedirs", {"path": "notes/archive"})
+            )
+            self.assertTrue(made["ok"], made)
+            self.assertTrue(made["created"])
+            self.assertTrue((Path(directory) / "notes/archive").is_dir())
+            made_again = await workspace_tools.execute(
+                ToolCall("mkdir-2", "makedirs", {"path": "notes/archive"})
+            )
+            self.assertTrue(made_again["ok"], made_again)
+            self.assertFalse(made_again["created"])
+            moved = await workspace_tools.execute(
+                ToolCall(
+                    "move-1",
+                    "move_file",
+                    {
+                        "source": "note.txt",
+                        "destination": "notes/archive/note.txt",
+                    },
                 )
-                self.assertEqual(read["lines"], [{"line": 1, "text": "old\n"}])
-                self.assertEqual(read["content_offset"], 0)
-                self.assertIsNone(read["next_content_offset"])
-                path.write_text("first\nsecond\n", encoding="utf-8")
-                continued = await workspace_tools.execute(
-                    ToolCall(
-                        "read-2",
-                        "read_file",
-                        {"path": "note.txt", "content_offset": 3},
-                    )
+            )
+            self.assertTrue(moved["ok"], moved)
+            moved_path = Path(directory) / "notes/archive/note.txt"
+            self.assertFalse(path.exists())
+            self.assertEqual(moved_path.read_text(), "old\n")
+            deleted = await workspace_tools.execute(
+                ToolCall(
+                    "delete-1",
+                    "delete_file",
+                    {"path": "notes/archive/note.txt"},
                 )
-                self.assertEqual(continued["lines"], [
-                    {"line": 1, "text": "st\n"},
-                    {"line": 2, "text": "second\n"},
-                ])
-                self.assertEqual(continued["content_offset"], 3)
-                self.assertNotIn("start_line", continued)
-                self.assertNotIn("end_line", continued)
-                path.write_text("old\n", encoding="utf-8")
-                listed = await workspace_tools.execute(
-                    ToolCall("list-1", "list_dir", {"path": "."})
-                )
-                self.assertTrue(listed["ok"], listed)
-                self.assertEqual(
-                    [entry["name"] for entry in listed["entries"]],
-                    ["note.txt"],
-                )
-                self.assertEqual(listed["entries"][0]["type"], "file")
-                made = await workspace_tools.execute(
-                    ToolCall("mkdir-1", "makedirs", {"path": "notes/archive"})
-                )
-                self.assertTrue(made["ok"], made)
-                self.assertTrue(made["created"])
-                self.assertTrue((Path(directory) / "notes/archive").is_dir())
-                made_again = await workspace_tools.execute(
-                    ToolCall("mkdir-2", "makedirs", {"path": "notes/archive"})
-                )
-                self.assertTrue(made_again["ok"], made_again)
-                self.assertFalse(made_again["created"])
-                moved = await workspace_tools.execute(
-                    ToolCall(
-                        "move-1",
-                        "move_file",
-                        {
-                            "source": "note.txt",
-                            "destination": "notes/archive/note.txt",
-                        },
-                    )
-                )
-                self.assertTrue(moved["ok"], moved)
-                moved_path = Path(directory) / "notes/archive/note.txt"
-                self.assertFalse(path.exists())
-                self.assertEqual(moved_path.read_text(), "old\n")
-                deleted = await workspace_tools.execute(
-                    ToolCall(
-                        "delete-1",
-                        "delete_file",
-                        {"path": "notes/archive/note.txt"},
-                    )
-                )
-                self.assertTrue(deleted["ok"], deleted)
-                self.assertFalse(moved_path.exists())
-        finally:
-            await server.close()
+            )
+            self.assertTrue(deleted["ok"], deleted)
+            self.assertFalse(moved_path.exists())
 
 
 @pytest.mark.parametrize("api_format,path,provider_type,success", [

@@ -51,13 +51,9 @@ def test_builtin_skill_index_and_uninstall(tmp_path):
     loaded = service.load("mcp-install")
     assert "tools/mcp" in loaded["content"]
     assert "PowerShell" in loaded["content"] and "Docker" in loaded["content"]
-    assert "description" in loaded["content"] and "mcp_reload" in loaded["content"]
+    assert "description" in loaded["content"] and "mcp.json" in loaded["content"]
     assert Path(loaded["directory"]) == tmp_path / "skills/mcp-install"
-    surface = ToolSurface(SimpleNamespace(tool_specs=[], configs={}), {}, skills=service)
-    assert "mcp-install" not in surface.tool_index()
-    assert "mcp-install" in surface.tool_index("worker")
-    assert "mcp-install" not in json.dumps(surface.worker_specs())
-    assert {"skill_load"} <= {spec["name"] for spec in surface.worker_specs()}
+    surface = ToolSurface(SimpleNamespace(tool_specs=[], configs={}), {})
     assert "skill_load" not in {spec["name"] for spec in surface.conversation_specs()}
     assert service.uninstall("mcp-install")["uninstalled"]
     assert service.catalog() == []
@@ -135,24 +131,6 @@ async def git_install_preserves_subdirectory_and_uses_argv(tmp_path):
             await service.install("https://github.com/example/skills.git", subdirectory)
 
 
-def test_builtin_dispatch_install_search_load_and_uninstall(tmp_path):
-    asyncio.run(builtin_dispatch_install_search_load_and_uninstall(tmp_path))
-
-
-async def builtin_dispatch_install_search_load_and_uninstall(tmp_path):
-    write_skill(tmp_path / "downloads")
-    tools = BuiltinTools(tmp_path, exec_enabled=False)
-    install = ToolCall("install", "skill_install", {"source": "downloads/paper-reading"})
-    assert tools.capability(install) == "write"
-    assert (await tools.execute(install))["ok"]
-    loaded = await tools.execute(ToolCall("load", "skill_load", {"name": "paper-reading"}))
-    assert "Analyze a paper." in loaded["content"]
-    assert (await tools.execute(ToolCall("remove", "skill_uninstall", {"name": "paper-reading"})))["ok"]
-    missing = await tools.execute(ToolCall("load-again", "skill_load", {"name": "paper-reading"}))
-    assert not missing["ok"]
-    assert not (tmp_path / "skills/paper-reading").exists()
-
-
 def test_standard_frontmatter_validation(tmp_path):
     source = write_skill(tmp_path)
     entry = source / "SKILL.md"
@@ -168,25 +146,3 @@ def test_standard_frontmatter_validation(tmp_path):
             read_skill(source)
     entry.write_text(original)
     assert read_skill(source)["name"] == "paper-reading"
-
-
-def test_skill_management_requires_tool_search_and_enable():
-    from momoi.runtime.agent.runtime_tools import search_tools, enable_tools
-    for exec_enabled in (False, True):
-        surface = ToolSurface(SimpleNamespace(tool_specs=[], configs={}), {}, exec_enabled=exec_enabled)
-        tools = surface.worker_specs()
-        assert {"skill_load"} <= {spec["name"] for spec in tools}
-        assert "skill_search" not in {spec["name"] for spec in tools}
-        assert not {"skill_install", "skill_uninstall"} & {spec["name"] for spec in tools}
-        groups = surface.discovery_groups("worker")
-        assert {spec["name"] for spec in groups["builtin_skill_management"]} == {"skill_install", "skill_uninstall"}
-        for name in ("skill_install", "skill_uninstall"):
-            found = search_tools(ToolCall("find", "tool_search", {"query": name}),
-                                 enable_tool_groups=groups, tool_surface=surface)
-            assert found["tools"][0]["name"] == name
-            result = enable_tools(ToolCall("enable", "tool_enable", {"tools": [name]}),
-                                  enable_tool_groups=groups, tools=tools, tool_surface=surface)
-            assert result["ok"]
-            assert name in {spec["name"] for spec in tools}
-            for stage in ("owner", "heartbeat", "webhook", "goal"):
-                assert name not in surface.permitted_names(stage)

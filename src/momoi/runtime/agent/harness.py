@@ -37,7 +37,6 @@ TURN_HARNESS_SPECS = {
                         recall_before_reply=True),
         TurnHarnessSpec("goal", None, None, auto_complete=True,
                         required_before_end=frozenset({"goal_review"})),
-        TurnHarnessSpec("subagent", None, "subagent_finish", terminal_alone=False),
         TurnHarnessSpec("reflection", None, "reflection_finish"),
         TurnHarnessSpec("episode_memory_maintenance", None, "episode_memory_maintenance_finish",
                         permitted_tools=frozenset({"episode_memory_maintenance_finish"})),

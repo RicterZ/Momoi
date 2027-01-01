@@ -1,7 +1,9 @@
-"""Persona-free background Worker delegated by the Planner.
+"""Persona-free background Worker driven over Agent Client Protocol (ACP).
 
-One Worker runs at a time, concurrently with Planner turns. Progress reports
-and the final result wake a Planner turn, which decides what to tell the user.
+One Worker runs at a time, concurrently with Planner turns. Momoi acts as a thin
+orchestration shell: spawning/reusing a persistent ACP subprocess, creating an
+isolated session + workdir per task, passing MCP servers, enforcing permission
+boundaries, validating artifacts, and waking the Planner on block or completion.
 """
 import asyncio
 import json
@@ -9,31 +11,35 @@ import logging
 import math
 from collections import deque
 from datetime import datetime
-from importlib.resources import files
 from pathlib import Path
-from time import time
+from time import monotonic, time
 from typing import Any
 from uuid import uuid4
-from xml.sax.saxutils import escape, quoteattr
 
-from ...mcp.prompt import MCP_TOOL_POLICY
-from ...models import TurnDraft
-from ...observability.events import log_event
-from ...tools.contracts.skills import SKILL_TOOL_POLICY
-from ..agent import AgentWorkflow, TurnExecutionSpec
-from ..tool_contracts.subagent import ARTIFACT_KINDS, MAX_ARTIFACTS, WORKER_SUBAGENT_TOOL_NAMES
-from ..turn_support import live_prompt
+from ...observability.events import TRACE, log_event
+from ...observability.values import compact_log_value, safe_preview
+from ..acp import (
+    AcpProcessExitedError,
+    AcpRpcError,
+    build_acp_mcp_servers,
+    build_planner_followup_prompt,
+    build_worker_prompt,
+    evaluate_permission,
+    extract_failed_mcp_server,
+    parse_worker_result,
+    read_only_mcp_tools,
+)
+from ..tool_contracts.subagent import ARTIFACT_KINDS, MAX_ARTIFACTS
 
 logger = logging.getLogger("momoi.runtime.turns")
 
-SUBAGENT_MAX_ROUNDS = 50
-SUBAGENT_SOFT_LIMIT_ROUNDS = 30
 SUBAGENT_IDLE_POLL_SECONDS = 5
 SUBAGENT_RESEND_MAX_AGE_SECONDS = 24 * 3600
 SUBAGENT_MESSAGE_LIMIT = 5
 SUBAGENT_MESSAGE_WINDOW_SECONDS = 60
 SUBAGENT_BLOCK_DEFAULT_SECONDS = 600
 SUBAGENT_BLOCK_MAX_SECONDS = 900
+ACP_CANCEL_GRACE_SECONDS = 5.0
 
 
 def validate_worker_artifacts(raw: Any, store: Any, workdir: Path) -> tuple[list[dict[str, str]], dict | None]:
@@ -61,7 +67,10 @@ def validate_worker_artifacts(raw: Any, store: Any, workdir: Path) -> tuple[list
             continue
         if not isinstance(item["path"], str) or not item["path"].strip():
             return [], {"ok": False, "error": "artifact_file_not_found", "path": item["path"]}
-        resolved = Path(item["path"]).expanduser().resolve()
+        candidate = Path(item["path"]).expanduser()
+        if not candidate.is_absolute():
+            candidate = root / candidate
+        resolved = candidate.resolve()
         if not resolved.is_relative_to(root):
             return [], {"ok": False, "error": "artifact_outside_workdir", "path": item["path"],
                         "workdir": str(root)}
@@ -69,6 +78,18 @@ def validate_worker_artifacts(raw: Any, store: Any, workdir: Path) -> tuple[list
             return [], {"ok": False, "error": "artifact_file_not_found", "path": item["path"]}
         artifacts.append({"kind": kind, "path": str(resolved), "label": label})
     return artifacts, None
+
+
+def _collect_valid_artifacts(raw: list[dict[str, Any]], store: Any, workdir: Path, *, task_id: str) -> list[dict[str, str]]:
+    """Validate each declared artifact individually, keeping valid ones and logging rejected ones."""
+    valid: list[dict[str, str]] = []
+    for item in raw[:MAX_ARTIFACTS]:
+        checked, error = validate_worker_artifacts([item], store, workdir)
+        if error is not None:
+            log_event(logger, logging.WARNING, "acp_artifact_rejected", task_id=task_id, error=error)
+            continue
+        valid.extend(checked)
+    return valid
 
 
 def artifact_attachment(artifact: dict[str, str]) -> dict[str, Any]:
@@ -98,19 +119,23 @@ def _format_worker_transcript_record(task: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-class SubagentWorkflow:
-    def _subagent_system(self) -> list[dict[str, Any]]:
-        default = files("momoi").joinpath("prompts/subagent.md").read_text(encoding="utf-8")
-        path = self.config.soul_prompt_path.parent / "SUBAGENT.md" if self.config.soul_prompt_path else None
-        prompt = live_prompt(path, default, optional=True) if path else default
-        policies = [SKILL_TOOL_POLICY.strip()]
-        if self.mcp.tool_specs:
-            policies.append(MCP_TOOL_POLICY.strip())
-        text = "\n\n".join(filter(None, (
-            prompt.strip(), "\n\n".join(policies), self.tool_surface.tool_index("worker"),
-        )))
-        return [{"type": "text", "text": text, "cache_control": {"type": "ephemeral"}}]
+def _extract_tool_update_preview(update: dict[str, Any]) -> str:
+    content = update.get("content")
+    if not isinstance(content, list):
+        return ""
+    parts: list[str] = []
+    for item in content:
+        if not isinstance(item, dict):
+            continue
+        inner = item.get("content")
+        if isinstance(inner, dict) and isinstance(inner.get("text"), str):
+            parts.append(inner["text"])
+        elif isinstance(item.get("text"), str):
+            parts.append(item["text"])
+    return safe_preview("\n".join(parts), 800)
 
+
+class SubagentWorkflow:
     def notify_subagents_changed(self) -> None:
         self._subagent_changed.set()
 
@@ -140,7 +165,7 @@ class SubagentWorkflow:
             self._subagent_inbox_signals[task_id].set()
         log_event(logger, logging.INFO, "subagent_message_queued", task_id=task_id, message_id=message_id)
         return {"ok": True, "task_id": task_id, "message_id": message_id, "state": "queued",
-                "message": "已排队，Worker 下一步之前会看到；回答时运行时会唤醒你。"}
+                "message": "已排队，Worker 下一轮会看到；回答或完成时运行时会唤醒你。"}
 
     def _subagent_reply_channel(self, name: str) -> str:
         channel = self.channels.get(name)
@@ -186,6 +211,68 @@ class SubagentWorkflow:
                 log_event(logger, logging.ERROR, "subagent_worker_error", task_id=task["id"],
                           error_type=type(run.exception()).__name__)
 
+    def _configured_mcp_servers(self) -> dict[str, dict[str, Any]]:
+        if hasattr(self, "mcp") and isinstance(getattr(self.mcp, "configs", None), dict):
+            return dict(self.mcp.configs)
+        if isinstance(self.config.mcp_servers, dict):
+            return dict(self.config.mcp_servers)
+        return {}
+
+    async def _open_acp_session(
+        self,
+        workdir: Path,
+        mcp_configs: dict[str, dict[str, Any]],
+        *,
+        task_id: str,
+    ) -> tuple[str, list[str]]:
+        """Create an ACP session with resilient MCP passthrough and crash recovery."""
+        mcp_servers = build_acp_mcp_servers(mcp_configs)
+        unavailable: list[str] = []
+        restarted = False
+        while True:
+            try:
+                created = await self.acp_worker.session_new(str(workdir.resolve()), mcp_servers)
+                session_id = created["sessionId"]
+                break
+            except AcpProcessExitedError:
+                if restarted:
+                    raise
+                restarted = True
+                log_event(logger, logging.WARNING, "acp_session_new_process_restarted", task_id=task_id)
+                continue
+            except AcpRpcError as error:
+                failed = extract_failed_mcp_server(str(error))
+                if failed and any(entry.get("name") == failed for entry in mcp_servers):
+                    log_event(
+                        logger,
+                        logging.WARNING,
+                        "acp_mcp_server_unavailable",
+                        task_id=task_id,
+                        server=failed,
+                        error=str(error)[:300],
+                    )
+                    unavailable.append(failed)
+                    mcp_servers = [entry for entry in mcp_servers if entry.get("name") != failed]
+                    continue
+                raise
+
+        worker_cfg = self.config.worker
+        if worker_cfg.model:
+            try:
+                await self.acp_worker.session_set_config_option(session_id, "model", worker_cfg.model)
+            except AcpRpcError as error:
+                log_event(logger, logging.WARNING, "acp_set_model_failed", task_id=task_id,
+                          model=worker_cfg.model, error=str(error)[:200])
+        if worker_cfg.reasoning_effort:
+            try:
+                await self.acp_worker.session_set_config_option(
+                    session_id, "reasoning_effort", worker_cfg.reasoning_effort,
+                )
+            except AcpRpcError as error:
+                log_event(logger, logging.WARNING, "acp_set_reasoning_effort_failed", task_id=task_id,
+                          reasoning_effort=worker_cfg.reasoning_effort, error=str(error)[:200])
+        return session_id, unavailable
+
     async def _run_subagent_task(self, task: dict[str, Any]) -> None:
         task_id = task["id"]
         turn_id = self._turn_id("subagent", task_id)
@@ -194,133 +281,215 @@ class SubagentWorkflow:
             parent = None
         self.store.begin_turn(turn_id, "subagent", [f"subagent:{task_id}"], parent_turn_id=parent)
         self.store.attach_subagent_turn(task_id, turn_id)
-        channel = self._channel_for(task["channel"])
-        finished: dict[str, Any] | None = None
+
+        workdir = (self.tool_executor.artifact_root / task_id).resolve()
+        (workdir / "artifacts").mkdir(parents=True, exist_ok=True)
         inbox: list[dict[str, str]] = []
         self._subagent_inboxes[task_id] = inbox
         inbox_signal = self._subagent_inbox_signals[task_id] = asyncio.Event()
-        delivered: dict[str, str] = {}
+        mcp_configs = self._configured_mcp_servers()
+        ro_tools = read_only_mcp_tools(mcp_configs)
+        skills_dir = (self.config.workspace / "skills") if self.config.workspace else None
+        worker_cfg = self.config.worker
+        timeout_seconds = float(worker_cfg.timeout_seconds)
+        deadline = (monotonic() + timeout_seconds) if timeout_seconds > 0 else None
 
-        async def handle(call):
-            nonlocal finished
-            args = call.arguments
-            artifacts, artifact_error = validate_worker_artifacts(
-                args.get("artifacts"), self.store, self.tool_executor.artifact_root,
-            )
-            if artifact_error is not None:
-                return artifact_error
-            if call.name == "subagent_report":
-                progress = args.get("progress")
-                if not isinstance(progress, str) or not progress.strip() or len(progress) > 1000:
-                    return {"ok": False, "error": "invalid_progress"}
-                reply_to = args.get("reply_to")
-                if reply_to is not None and reply_to not in delivered:
-                    return {"ok": False, "error": "unknown_message_id"}
-                try:
-                    self.store.add_subagent_report(task_id, progress.strip(), artifacts)
-                except ValueError:
-                    return {"ok": False, "error": "task_not_running"}
-                if reply_to is not None:
-                    self._wake_planner_for_subagent(
-                        task, turn_id, "reply", progress.strip(), question=delivered.pop(reply_to),
-                        artifacts=artifacts,
-                    )
-                else:
-                    self._wake_planner_for_subagent(task, turn_id, "progress", progress.strip(),
-                                                    artifacts=artifacts)
-                return {"ok": True, "message": "已转达派发者，继续执行任务。"}
-            if call.name == "subagent_block":
-                reason = args.get("reason")
-                if not isinstance(reason, str) or not reason.strip() or len(reason) > 1000:
-                    return {"ok": False, "error": "invalid_reason"}
-                timeout = args.get("timeout_seconds", SUBAGENT_BLOCK_DEFAULT_SECONDS)
-                if not isinstance(timeout, int) or not 30 <= timeout <= SUBAGENT_BLOCK_MAX_SECONDS:
-                    return {"ok": False, "error": "invalid_timeout"}
-                try:
-                    self.store.add_subagent_report(task_id, "阻塞：" + reason.strip(), artifacts)
-                except ValueError:
-                    return {"ok": False, "error": "task_not_running"}
-                inbox_signal.clear()
-                self._wake_planner_for_subagent(task, turn_id, "blocked", reason.strip(), artifacts=artifacts)
-                if not inbox:
-                    try:
-                        await asyncio.wait_for(inbox_signal.wait(), timeout)
-                    except TimeoutError:
-                        record = self.store.finish_subagent_task(
-                            task_id, "blocked", f"等待 {timeout} 秒未收到派发者回复。阻塞原因：{reason.strip()}", [],
-                        )
-                        finished = record or self.store.subagent_task(task_id)
-                        return {"ok": True, "status": finished["status"]}
-                return {"ok": True, "resumed": True,
-                        "message": "已收到派发者的消息，内容见随后的 <planner_message>，据此继续任务。"}
-            outcome, summary, refs = args.get("outcome"), args.get("summary"), args.get("output_refs")
-            if (outcome not in {"succeeded", "failed"}
-                    or not isinstance(summary, str) or not summary.strip() or len(summary) > 6000
-                    or not isinstance(refs, list) or len(refs) > 20
-                    or any(not isinstance(ref, str) for ref in refs)):
-                return {"ok": False, "error": "invalid_subagent_outcome"}
-            for ref in refs:
-                if self.tool_results.read(ref, None, max_chars=1000, provenance={}).get("error") in {
-                    "tool_result_unavailable", "invalid_tool_result_cursor",
-                }:
-                    return {"ok": False, "error": "invalid_output_ref", "ref": ref}
-            record = self.store.finish_subagent_task(task_id, outcome, summary.strip(), refs, artifacts)
-            finished = record or self.store.subagent_task(task_id)
-            return {"ok": True, "status": finished["status"]}
-
-        async def before_round(rounds, live_messages):
-            if rounds == SUBAGENT_SOFT_LIMIT_ROUNDS:
-                live_messages.append({"role": "user", "content": (
-                    f"[运行时通知] 已用 {rounds} 轮模型调用，最多 {SUBAGENT_MAX_ROUNDS} 轮。"
-                    "检查方向是否正确，尽快收尾；无法完成时用 subagent_finish 说明已完成和未完成的部分。"
-                )})
-            while inbox:
-                item = inbox.pop(0)
-                delivered[item["id"]] = item["message"]
-                live_messages.append({"role": "user", "content": (
-                    f"<planner_message id={quoteattr(str(item['id']))}>\n"
-                    f"{escape(str(item['message']))}\n</planner_message>\n"
-                    "派发者发来的消息。需要回答时用 subagent_report 回答，reply_to 填这条消息的 id；"
-                    "然后按调整后的要求继续任务。"
-                )})
-                log_event(logger, logging.INFO, "subagent_message_delivered",
-                          task_id=task_id, message_id=item["id"])
-
-        def stopped():
-            current = self.store.subagent_task(task_id)
-            return finished is not None or current is None or current["status"] != "running"
-
-        workflow = AgentWorkflow(
-            stage="subagent", tool_names=WORKER_SUBAGENT_TOOL_NAMES, execute_tool=handle,
-            is_complete=stopped, completion_result=lambda: finished,
-            no_tool_correction="继续用工具执行任务；完成或失败时调用 subagent_finish 提交结果；缺少必要信息时调用 subagent_block。",
-            before_round=before_round,
-        )
-        now = datetime.now(self.store.timezone).isoformat(timespec="seconds")
-        messages = [{"role": "user", "content": [{
-            "type": "text",
-            "text": (
-                f"<task id={quoteattr(str(task_id))} title={quoteattr(str(task['title']))} "
-                f"current_time={quoteattr(now)} "
-                f"workdir={quoteattr(str(self.tool_executor.artifact_root.resolve()))}>\n"
-                f"{escape(str(task['task']))}\n</task>"
-            ),
-            "cache_control": {"type": "ephemeral"},
-        }]}]
+        session_id: str | None = None
+        finished: dict[str, Any] | None = None
+        latest_usage: dict[str, Any] = {}
         log_event(logger, logging.INFO, "subagent_started", task_id=task_id, turn_id=turn_id,
-                  title=task["title"])
+                  title=task["title"], workdir=str(workdir))
+
+        def remaining_timeout() -> float | None:
+            if deadline is None:
+                return None
+            left = deadline - monotonic()
+            if left <= 0:
+                raise TimeoutError("worker task timeout exceeded")
+            return left
+
         try:
-            await self._run_tool_loop(
-                self._subagent_system(), messages, self.tool_surface.worker_specs(), [], TurnDraft(),
-                execution=TurnExecutionSpec("subagent", max_rounds=SUBAGENT_MAX_ROUNDS),
-                source_event_id=f"subagent:{task_id}", turn_id=turn_id,
-                delivery_channel=channel, workflow=workflow,
+            session_id, unavailable_mcps = await self._open_acp_session(
+                workdir, mcp_configs, task_id=task_id,
             )
+            now = datetime.now(self.store.timezone).isoformat(timespec="seconds")
+            next_prompt = build_worker_prompt(
+                task,
+                workdir=workdir,
+                now=now,
+                unavailable_mcps=unavailable_mcps,
+                skills_dir=skills_dir,
+            )
+
+            while True:
+                current = self.store.subagent_task(task_id)
+                if current is None or current["status"] != "running":
+                    break
+
+                chunks: list[str] = []
+
+                def on_update(params: dict[str, Any]) -> None:
+                    update = params.get("update")
+                    if not isinstance(update, dict):
+                        return
+                    kind = str(update.get("sessionUpdate") or "")
+                    if kind == "agent_message_chunk":
+                        content = update.get("content")
+                        if isinstance(content, dict) and isinstance(content.get("text"), str):
+                            chunks.append(content["text"])
+                    elif kind == "agent_thought_chunk":
+                        content = update.get("content")
+                        if isinstance(content, dict) and isinstance(content.get("text"), str):
+                            log_event(logger, TRACE, "acp_thought_chunk", task_id=task_id,
+                                      text=safe_preview(content["text"], 300))
+                    elif kind == "tool_call":
+                        call_id = str(update.get("toolCallId") or "")
+                        title = str(update.get("title") or "acp_tool")
+                        raw_input = compact_log_value(update.get("rawInput"), string_limit=600, item_limit=20)
+                        log_event(logger, logging.DEBUG, "acp_tool_call", task_id=task_id,
+                                  turn_id=turn_id, tool_call_id=call_id, tool_name=title)
+                        self.store.append_turn_journal(
+                            turn_id,
+                            "tool_call",
+                            {"tool_call_id": call_id, "name": title, "source": "acp", "arguments": raw_input},
+                            visibility="internal",
+                            trust="runtime",
+                        )
+                    elif kind == "tool_call_update":
+                        status = str(update.get("status") or "")
+                        if status in {"completed", "failed"}:
+                            call_id = str(update.get("toolCallId") or "")
+                            preview = _extract_tool_update_preview(update)
+                            log_event(logger, logging.DEBUG, "acp_tool_call_update", task_id=task_id,
+                                      turn_id=turn_id, tool_call_id=call_id, status=status)
+                            self.store.append_turn_journal(
+                                turn_id,
+                                "tool_result",
+                                {
+                                    "tool_call_id": call_id,
+                                    "ok": status == "completed",
+                                    "status": status,
+                                    "result": preview,
+                                },
+                                visibility="internal",
+                                trust="untrusted_tool_data",
+                            )
+                    elif kind == "usage_update":
+                        used = update.get("used")
+                        size = update.get("size")
+                        if isinstance(used, int):
+                            latest_usage["used"] = used
+                        if isinstance(size, int):
+                            latest_usage["size"] = size
+                        log_event(logger, logging.DEBUG, "acp_usage_update", task_id=task_id,
+                                  turn_id=turn_id, used=used, size=size)
+
+                def on_permission(params: dict[str, Any]) -> dict[str, Any]:
+                    decision = evaluate_permission(
+                        params,
+                        policy=worker_cfg.permission_policy,
+                        workdir=workdir,
+                        workspace=self.config.workspace,
+                        read_only_tools=ro_tools,
+                    )
+                    tool_call = params.get("toolCall") if isinstance(params.get("toolCall"), dict) else {}
+                    log_event(
+                        logger,
+                        logging.INFO if not decision.allowed else logging.DEBUG,
+                        "acp_permission_decision",
+                        task_id=task_id,
+                        turn_id=turn_id,
+                        allowed=decision.allowed,
+                        reason=decision.reason,
+                        tool_name=tool_call.get("title"),
+                        tool_kind=tool_call.get("kind"),
+                    )
+                    self.store.append_turn_journal(
+                        turn_id,
+                        "acp_permission",
+                        {
+                            "allowed": decision.allowed,
+                            "reason": decision.reason,
+                            "tool": tool_call.get("title"),
+                            "kind": tool_call.get("kind"),
+                        },
+                        visibility="internal",
+                        trust="runtime",
+                    )
+                    return decision.response
+
+                prompt_result = await self.acp_worker.session_prompt(
+                    session_id,
+                    [{"type": "text", "text": next_prompt}],
+                    on_update=on_update,
+                    on_permission=on_permission,
+                    timeout=remaining_timeout(),
+                )
+                stop_reason = str(prompt_result.get("stopReason") or "end_turn")
+                if stop_reason == "cancelled":
+                    finished = self.store.finish_subagent_task(
+                        task_id, "failed", "Worker 被取消，可能已有部分操作生效。", [],
+                    )
+                    break
+
+                parsed = parse_worker_result("".join(chunks))
+                valid_artifacts = _collect_valid_artifacts(
+                    parsed.artifacts, self.store, workdir, task_id=task_id,
+                )
+
+                if parsed.status == "blocked":
+                    try:
+                        self.store.add_subagent_report(task_id, "阻塞：" + parsed.block_reason, valid_artifacts)
+                    except ValueError:
+                        break
+                    inbox_signal.clear()
+                    self._wake_planner_for_subagent(
+                        task, turn_id, "blocked", parsed.block_reason, artifacts=valid_artifacts,
+                    )
+                    if not inbox:
+                        wait_budget = float(worker_cfg.block_timeout_seconds)
+                        if deadline is not None:
+                            wait_budget = min(wait_budget, max(0.0, deadline - monotonic()))
+                        try:
+                            await asyncio.wait_for(inbox_signal.wait(), wait_budget)
+                        except TimeoutError:
+                            finished = self.store.finish_subagent_task(
+                                task_id,
+                                "blocked",
+                                f"等待 {int(worker_cfg.block_timeout_seconds)} 秒未收到派发者回复。阻塞原因：{parsed.block_reason}",
+                                [],
+                                valid_artifacts,
+                            )
+                            break
+                    batch = list(inbox)
+                    inbox.clear()
+                    for item in batch:
+                        log_event(logger, logging.INFO, "subagent_message_delivered",
+                                  task_id=task_id, message_id=item["id"])
+                    next_prompt = build_planner_followup_prompt(batch)
+                    continue
+
+                finished = self.store.finish_subagent_task(
+                    task_id, parsed.status, parsed.summary, [], valid_artifacts,
+                )
+                break
         except asyncio.CancelledError:
+            if session_id is not None:
+                await self._cancel_acp_session(session_id, task_id=task_id)
+                session_id = None
             self.store.cancel_turn(turn_id, reason="subagent_cancelled")
             self.store.finish_subagent_task(task_id, "failed", "Worker 被中断，可能已有部分操作生效。", [])
             log_event(logger, logging.INFO, "subagent_cancelled", task_id=task_id, turn_id=turn_id)
             raise
+        except TimeoutError:
+            if session_id is not None:
+                await self._cancel_acp_session(session_id, task_id=task_id, recycle_on_hang=True)
+                session_id = None
+            reason = f"Worker 执行超时（超过 {int(timeout_seconds)} 秒），任务已中止。"
+            self.store.record_turn_failure(turn_id, "subagent_timeout")
+            finished = self.store.finish_subagent_task(task_id, "failed", reason, []) or finished
+            log_event(logger, logging.WARNING, "subagent_timeout", task_id=task_id, turn_id=turn_id,
+                      timeout_seconds=timeout_seconds)
         except Exception as error:
             reason = type(error).__name__ + (f": {error}" if str(error) else "")
             self.store.record_turn_failure(turn_id, reason)
@@ -332,21 +501,52 @@ class SubagentWorkflow:
             log_event(logger, logging.ERROR, "subagent_failed", task_id=task_id, turn_id=turn_id,
                       reason=reason[:300])
         else:
+            if latest_usage:
+                self.store.append_turn_journal(
+                    turn_id, "acp_usage", latest_usage, visibility="internal", trust="runtime",
+                )
             self.store.complete_background_turn(turn_id)
             if finished is None:
                 finished = self.store.finish_subagent_task(
                     task_id, "failed", "Worker 未提交结果就结束了。", [],
                 )
         finally:
+            if session_id is not None:
+                try:
+                    await asyncio.shield(self.acp_worker.session_close(session_id))
+                except Exception:
+                    pass
             self._subagent_inboxes.pop(task_id, None)
             self._subagent_message_times.pop(task_id, None)
             self._subagent_inbox_signals.pop(task_id, None)
+
         unread = [item["message"] for item in inbox]
         current = self.store.subagent_task(task_id)
         log_event(logger, logging.INFO, "subagent_finished", task_id=task_id, turn_id=turn_id,
-                  status=current["status"] if current else None)
+                  status=current["status"] if current else None, usage=latest_usage or None)
         if current is not None and current["status"] != "cancelled":
             self._wake_planner_for_subagent(task, turn_id, "finished", "", unread=unread)
+
+    async def _cancel_acp_session(
+        self,
+        session_id: str,
+        *,
+        task_id: str,
+        recycle_on_hang: bool = False,
+    ) -> None:
+        try:
+            await asyncio.wait_for(self.acp_worker.session_cancel(session_id), timeout=2.0)
+            await asyncio.wait_for(
+                self.acp_worker.session_close(session_id, timeout=ACP_CANCEL_GRACE_SECONDS),
+                timeout=ACP_CANCEL_GRACE_SECONDS + 1.0,
+            )
+        except Exception:
+            if recycle_on_hang:
+                log_event(logger, logging.WARNING, "acp_process_recycled_after_timeout", task_id=task_id)
+                try:
+                    await self.acp_worker.close()
+                except Exception:
+                    pass
 
     def _wake_planner_for_subagent(
         self, task: dict[str, Any], worker_turn_id: str, kind: str, progress: str,

@@ -19,6 +19,7 @@ from .models import (
     NotificationConfig,
     ReflectionConfig,
     WebhookConfig,
+    WorkerConfig,
 )
 from .validation import boolean, clock, integer, mapping, nonnegative, positive
 
@@ -44,6 +45,7 @@ def remove_retired_thinking_stages(raw: dict) -> None:
         stages.pop("plan_step", None)
         stages.pop("weekly_reflection", None)
         stages.pop("worker_review", None)
+        stages.pop("subagent", None)
 
 
 def load_config(path: str | Path) -> AppConfig:
@@ -77,6 +79,7 @@ def parse_config(raw, config_path: Path, *, providers=None) -> AppConfig:
         "triggers",
         "current_state",
         "thinking",
+        "worker",
     }
     if unknown := set(raw) - allowed:
         raise ConfigError(f"unknown configuration field: {sorted(unknown)[0]}")
@@ -176,6 +179,7 @@ def parse_config(raw, config_path: Path, *, providers=None) -> AppConfig:
     reflection_raw = mapping(raw.get("reflection", {}), "reflection")
     annealing_raw = mapping(raw.get("episode_annealing", {}), "episode_annealing")
     current_state_raw = mapping(raw.get("current_state", {}), "current_state")
+    worker_raw = mapping(raw.get("worker", {}), "worker")
     from ..integrations.fields import normalize_fields
 
     budget = normalize_fields(runtime_fields()["budget"]["fields"], migrate_budget(raw.get("budget", {})), path="budget")
@@ -196,6 +200,10 @@ def parse_config(raw, config_path: Path, *, providers=None) -> AppConfig:
         ("reflection", reflection_raw, {"enabled", "at"}),
         ("episode_annealing", annealing_raw, {"enabled", "relations_enabled", "idle_seconds", "max_seconds"}),
         ("current_state", current_state_raw, {"max_seconds"}),
+        ("worker", worker_raw, {
+            "command", "args", "env", "model", "reasoning_effort",
+            "timeout_seconds", "block_timeout_seconds", "permission_policy",
+        }),
     ):
         if unknown := section.keys() - allowed:
             raise ConfigError(f"unknown {name} field: {sorted(unknown)[0]}")
@@ -291,6 +299,36 @@ def parse_config(raw, config_path: Path, *, providers=None) -> AppConfig:
         turn_raw.get("max_protocol_retries", 3),
         "turn.max_protocol_retries",
         minimum=1,
+    )
+    worker_command = worker_raw.get("command", "dsh")
+    if not isinstance(worker_command, str) or not worker_command.strip():
+        raise ConfigError("worker.command must be a non-empty string")
+    worker_args_raw = worker_raw.get("args", ["--profile", "acp"])
+    if not isinstance(worker_args_raw, list) or not all(isinstance(a, str) for a in worker_args_raw):
+        raise ConfigError("worker.args must be a list of strings")
+    worker_env_raw = worker_raw.get("env", {})
+    if not isinstance(worker_env_raw, dict) or not all(
+        isinstance(k, str) and isinstance(v, str) for k, v in worker_env_raw.items()
+    ):
+        raise ConfigError("worker.env must be a string-to-string mapping")
+    worker_model = worker_raw.get("model", "")
+    if not isinstance(worker_model, str):
+        raise ConfigError("worker.model must be a string")
+    worker_effort = worker_raw.get("reasoning_effort", "")
+    if not isinstance(worker_effort, str) or worker_effort not in {"", "off", "low", "high", "max"}:
+        raise ConfigError("worker.reasoning_effort must be '', 'off', 'low', 'high', or 'max'")
+    worker_policy = worker_raw.get("permission_policy", "workspace")
+    if not isinstance(worker_policy, str) or worker_policy not in {"workspace", "auto_allow", "read_only"}:
+        raise ConfigError("worker.permission_policy must be 'workspace', 'auto_allow', or 'read_only'")
+    worker_config = WorkerConfig(
+        command=worker_command.strip(),
+        args=tuple(worker_args_raw),
+        env=tuple(sorted(worker_env_raw.items())),
+        model=worker_model.strip(),
+        reasoning_effort=worker_effort,
+        timeout_seconds=nonnegative(worker_raw.get("timeout_seconds", 600.0), "worker.timeout_seconds"),
+        block_timeout_seconds=positive(worker_raw.get("block_timeout_seconds", 600.0), "worker.block_timeout_seconds"),
+        permission_policy=worker_policy,
     )
 
     return AppConfig(
@@ -399,4 +437,5 @@ def parse_config(raw, config_path: Path, *, providers=None) -> AppConfig:
         thinking=thinking_dir,
         channels=channel_configs,
         providers=providers,
+        worker=worker_config,
     )

@@ -57,16 +57,12 @@ if __name__ == "__main__":
 def test_planner_delegates_and_worker_owns_external_tools():
     from types import SimpleNamespace
     from momoi.runtime.agent.tool_surface import ToolSurface
-    from momoi.runtime.tool_contracts.subagent import PLANNER_SUBAGENT_TOOL_NAMES, WORKER_SUBAGENT_TOOL_NAMES
+    from momoi.runtime.tool_contracts.subagent import PLANNER_SUBAGENT_TOOL_NAMES
     surface = ToolSurface(SimpleNamespace(tool_specs=[]), {'onebot': object()},
                           store=SimpleNamespace())
     planner = {spec['name'] for spec in surface.conversation_specs()}
-    worker = {spec['name'] for spec in surface.worker_specs()}
     assert PLANNER_SUBAGENT_TOOL_NAMES <= planner
     assert PLANNER_SUBAGENT_TOOL_NAMES <= surface.permitted_names('owner')
-    assert not planner & ({'exec', 'web_fetch', 'skill_load'} | WORKER_SUBAGENT_TOOL_NAMES)
+    assert not planner & {'exec', 'web_fetch', 'skill_load', 'tool_search', 'tool_enable', 'mcp_reload'}
     assert {'read_file', 'write_file'} <= planner
-    assert {'web_fetch', 'read_file', 'skill_load'} | WORKER_SUBAGENT_TOOL_NAMES <= worker
-    assert 'builtin_files' in surface.discovery_groups('worker')
-    assert 'builtin_files' not in surface.discovery_groups()
-    assert surface.tool_index() == ''
+    assert not hasattr(surface, 'worker_specs')

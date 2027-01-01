@@ -54,9 +54,11 @@ class MCPManager:
     def __init__(
         self, path: Path | None, *, servers: dict[str, dict[str, Any]] | None = None,
         connect_in_background: bool = False,
+        managed_by_acp: bool = False,
     ) -> None:
         self.path = path
         self.connect_in_background = connect_in_background
+        self.managed_by_acp = managed_by_acp
         self._reload_lock = asyncio.Lock()
         self._calls = asyncio.Condition()
         self._active_calls = 0
@@ -85,6 +87,8 @@ class MCPManager:
     async def _start(self, *, wait_for_connections: bool) -> "MCPManager":
         self._closing = False
         self.errors.clear()
+        if self.managed_by_acp:
+            return self
         loop = asyncio.get_running_loop()
         for name, config in self.configs.items():
             queue: asyncio.Queue[MCPRequest] = asyncio.Queue()
@@ -533,7 +537,7 @@ class MCPManager:
                 "error": "mcp_connect_failed" if self.errors else None,
                 "servers": [{
                     "name": name, "description": config.get("description", ""),
-                    "connected": name in self._sessions,
+                    "connected": name in self._sessions or self.managed_by_acp,
                     "tools": [spec["name"] for spec in self.tool_specs
                               if self.tool_group(spec["name"]) == name],
                     "error": self.errors.get(name),

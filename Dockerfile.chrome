@@ -62,12 +62,21 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     MOMOI_ASR_MODEL_PATH=/opt/momoi/models/asr
 
 ARG CHROME_DEVTOOLS_MCP_VERSION=1.6.0
+ARG DSH_VERSION=0.4.0-rc.2
 
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates chromium ffmpeg git nodejs npm ripgrep tini tzdata curl \
+COPY --from=node-base /usr/local/bin/node /usr/local/bin/node
+COPY --from=node-base /usr/local/lib/node_modules /usr/local/lib/node_modules
+
+RUN ln -sf ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
+    && ln -sf ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates chromium ffmpeg git ripgrep tini tzdata curl \
     && mkdir -p /opt/google/chrome \
     && ln -s /usr/bin/chromium /opt/google/chrome/chrome \
-    && npm install --global "chrome-devtools-mcp@${CHROME_DEVTOOLS_MCP_VERSION}" \
+    && npm install --global \
+        "chrome-devtools-mcp@${CHROME_DEVTOOLS_MCP_VERSION}" \
+        "@deepseek-ai/dsh@${DSH_VERSION}" \
+    && dsh --version \
     && rm -rf /var/lib/apt/lists/*
 
 # This image owns its browser profiles; do not share them between live containers.

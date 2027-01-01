@@ -190,7 +190,7 @@ def register_configuration_routes(app, configuration, runtime):
                 result = await manager.reload()
             return web.json_response(result)
         return web.json_response({"servers": [{
-            "name": name, "connected": name in manager._sessions,
+            "name": name, "connected": name in manager._sessions or getattr(manager, "managed_by_acp", False),
             "tools": [spec for spec in manager.tool_specs if manager.tool_group(spec["name"]) == name],
             "error": manager.errors.get(name),
         } for name in manager.configs] if manager else []})

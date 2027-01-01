@@ -1,15 +1,52 @@
 import asyncio
+import json
 import time
 from unittest.mock import AsyncMock
 
 import pytest
 
-from momoi.models import AgentReply, ProviderResponse, ToolCall
+from momoi.models import AgentReply, ToolCall
 from momoi.runtime import MomoiDaemon
-from momoi.runtime.workflows import subagent as subagent_workflow
+from momoi.runtime.acp import build_planner_followup_prompt, build_worker_prompt
 from momoi.storage import Store
 from momoi.storage.core.migrations import MIGRATIONS, _add_subagent_notifications, _replace_plans_with_subagents
 from tests.support import config
+
+
+class _StubAcpWorker:
+    """In-memory ACP client stub for unit-testing SubagentWorkflow orchestration."""
+
+    def __init__(self, handler):
+        self.handler = handler
+        self.closed_sessions: list[str] = []
+        self.cancelled_sessions: list[str] = []
+
+    async def session_new(self, cwd, mcp_servers=None, **_kwargs):
+        return {"sessionId": "stub-session-1"}
+
+    async def session_set_config_option(self, session_id, config_id, value, **_kwargs):
+        return {}
+
+    async def session_prompt(self, session_id, prompt, *, on_update=None, on_permission=None, timeout=None):
+        text = await self.handler(session_id, prompt)
+        if on_update is not None and text:
+            on_update({
+                "sessionId": session_id,
+                "update": {
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": {"type": "text", "text": text},
+                },
+            })
+        return {"stopReason": "end_turn"}
+
+    async def session_cancel(self, session_id):
+        self.cancelled_sessions.append(session_id)
+
+    async def session_close(self, session_id, **_kwargs):
+        self.closed_sessions.append(session_id)
+
+    async def close(self):
+        pass
 
 
 def test_queue_runs_one_task_at_a_time_and_cancel_is_final(tmp_path):
@@ -68,31 +105,27 @@ def test_migration_cancels_active_plans_and_creates_subagent_table(tmp_path):
         store.close()
 
 
-def test_worker_failure_reports_latest_progress_to_planner(tmp_path):
+def test_worker_failure_reports_error_to_planner(tmp_path):
     async def run():
         daemon = MomoiDaemon(config(str(tmp_path)))
         daemon._request_webhook_turn = AsyncMock(return_value=AgentReply([]))
-        calls = 0
 
-        async def complete(*_args, **_kwargs):
-            nonlocal calls
-            calls += 1
-            if calls == 1:
-                return ProviderResponse([], [ToolCall("r", "subagent_report", {"progress": "已找到两个候选"})])
-            raise RuntimeError("provider down")
+        async def fail(_sid, _prompt):
+            raise RuntimeError("acp backend down")
 
-        daemon.provider = type("P", (), {"complete": staticmethod(complete)})()
+        daemon.acp_worker = _StubAcpWorker(fail)
         daemon.store.create_subagent_task("missing-turn", next(iter(daemon.channels)), "查资料", "查一下")
         task = daemon.store.claim_subagent_task()
         await daemon._run_subagent_task(task)
         await asyncio.gather(*daemon._subagent_wakeups)
         finished = daemon.store.subagent_task(task["id"])
-        assert finished["status"] == "failed" and "已找到两个候选" in finished["summary"]
+        assert finished["status"] == "failed" and "acp backend down" in finished["summary"]
         calls = daemon._request_webhook_turn.await_args_list
-        assert len(calls) == 2 and "已找到两个候选" in calls[0].args[0] and "已结束" in calls[1].args[0]
-        assert calls[1].kwargs["parent_turn_id"] == finished["turn_id"]
+        assert len(calls) == 1 and "已结束" in calls[0].args[0]
+        assert calls[0].kwargs["parent_turn_id"] == finished["turn_id"]
         assert finished["notified_at"] is not None
         daemon.store.close()
+
     asyncio.run(run())
 
 
@@ -108,10 +141,10 @@ def test_planner_wake_turn_is_committed(tmp_path):
 
         daemon._request_webhook_turn = wake
 
-        async def complete(*_args, **_kwargs):
-            return ProviderResponse([], [ToolCall("f", "subagent_finish", {"status": "succeeded", "summary": "已关灯"})])
+        async def ok(_sid, _prompt):
+            return '```momoi-result\n{"status": "succeeded", "summary": "已关灯"}\n```'
 
-        daemon.provider = type("P", (), {"complete": staticmethod(complete)})()
+        daemon.acp_worker = _StubAcpWorker(ok)
         daemon.store.create_subagent_task("turn", channel, "关灯", "关客厅灯")
         await daemon._run_subagent_task(daemon.store.claim_subagent_task())
         await asyncio.gather(*daemon._subagent_wakeups)
@@ -128,6 +161,7 @@ def test_planner_wake_turn_is_committed(tmp_path):
             "WHERE t.workflow_kind='webhook' AND m.role='assistant' AND m.delivery_state='internal' ORDER BY m.id")]
         assert len(internal) == 1 and "「关灯」" in internal[0]
         daemon.store.close()
+
     asyncio.run(run())
 
 
@@ -142,10 +176,10 @@ def test_planner_wake_turn_releases_dispatcher(tmp_path):
             future.set_result(AgentReply([]))
             await asyncio.wait_for(committed, 2)
 
-        async def complete(*_args, **_kwargs):
-            return ProviderResponse([], [ToolCall("f", "subagent_finish", {"outcome": "succeeded", "summary": "好了", "output_refs": []})])
+        async def ok(_sid, _prompt):
+            return '```momoi-result\n{"status": "succeeded", "summary": "好了"}\n```'
 
-        daemon.provider = type("P", (), {"complete": staticmethod(complete)})()
+        daemon.acp_worker = _StubAcpWorker(ok)
         consumer = asyncio.create_task(dispatcher())
         daemon.store.create_subagent_task("turn", next(iter(daemon.channels)), "关灯", "关客厅灯")
         await daemon._run_subagent_task(daemon.store.claim_subagent_task())
@@ -153,68 +187,7 @@ def test_planner_wake_turn_releases_dispatcher(tmp_path):
         await consumer
         assert not daemon._webhook_commits
         daemon.store.close()
-    asyncio.run(run())
 
-
-def test_every_progress_report_wakes_planner_immediately(tmp_path):
-
-    async def run():
-        daemon = MomoiDaemon(config(str(tmp_path)))
-        daemon._request_webhook_turn = AsyncMock(return_value=AgentReply([]))
-        calls = 0
-
-        async def complete(*_args, **_kwargs):
-            nonlocal calls
-            calls += 1
-            if calls == 1:
-                return ProviderResponse([], [ToolCall("r", "subagent_report", {"progress": "过半"})])
-            if calls == 2:
-                return ProviderResponse([], [ToolCall("q", "subagent_report", {"progress": "请扫码"})])
-            await asyncio.sleep(0.05)
-            return ProviderResponse([], [ToolCall("f", "subagent_finish", {
-                "outcome": "succeeded", "summary": "好了", "output_refs": []})])
-
-        daemon.provider = type("P", (), {"complete": staticmethod(complete)})()
-        task_id = daemon.store.create_subagent_task("turn", next(iter(daemon.channels)), "查资料", "查一下")["id"]
-        await daemon._run_subagent_task(daemon.store.claim_subagent_task())
-        await asyncio.gather(*daemon._subagent_wakeups)
-        prompts = [call.args[0] for call in daemon._request_webhook_turn.await_args_list]
-        assert len(prompts) == 3 and "过半" in prompts[0] and "请扫码" in prompts[1] and "已结束" in prompts[2]
-        assert daemon.store.subagent_task(task_id)["notified_at"] is not None
-        daemon.store.close()
-    asyncio.run(run())
-
-
-def test_planner_message_is_injected_and_reply_wakes_planner(tmp_path):
-    async def run():
-        daemon = MomoiDaemon(config(str(tmp_path)))
-        daemon._request_webhook_turn = AsyncMock(return_value=AgentReply([]))
-        channel = next(iter(daemon.channels))
-        task_id = daemon.store.create_subagent_task("turn", channel, "查电量", "查扫地机电量")["id"]
-        seen: list[str] = []
-        message_id = ""
-
-        async def complete(_system, messages, *_args, **_kwargs):
-            nonlocal message_id
-            seen.append(str(messages[-1]["content"]))
-            if len(seen) == 1:
-                message_id = daemon.message_running_subagent(task_id, "现在多少电量？")["message_id"]
-                return ProviderResponse([], [ToolCall("e", "subagent_report", {"progress": "开始查询"})])
-            if len(seen) == 2:
-                return ProviderResponse([], [ToolCall("r", "subagent_report", {
-                    "progress": "84%", "reply_to": message_id})])
-            return ProviderResponse([], [ToolCall("f", "subagent_finish", {
-                "outcome": "succeeded", "summary": "已启动", "output_refs": []})])
-
-        daemon.provider = type("P", (), {"complete": staticmethod(complete)})()
-        await daemon._run_subagent_task(daemon.store.claim_subagent_task())
-        await asyncio.gather(*daemon._subagent_wakeups)
-        assert f'<planner_message id="{message_id}">' in seen[1] and "现在多少电量？" in seen[1]
-        prompts = [call.args[0] for call in daemon._request_webhook_turn.await_args_list]
-        assert any("回答了你的消息" in p and "现在多少电量？" in p and "84%" in p for p in prompts)
-        assert "已结束" in prompts[-1]
-        assert daemon.message_running_subagent(task_id, "还在吗")["error"] == "task_not_running"
-        daemon.store.close()
     asyncio.run(run())
 
 
@@ -225,79 +198,20 @@ def test_planner_messages_are_rate_limited_and_unread_ones_reported(tmp_path):
         task_id = daemon.store.create_subagent_task("turn", next(iter(daemon.channels)), "查", "查一下")["id"]
         results = []
 
-        async def complete(*_args, **_kwargs):
+        async def finish(_sid, _prompt):
             results.extend(daemon.message_running_subagent(task_id, f"问题{i}") for i in range(6))
-            return ProviderResponse([], [ToolCall("f", "subagent_finish", {
-                "outcome": "succeeded", "summary": "好了", "output_refs": []})])
+            return '```momoi-result\n{"status": "succeeded", "summary": "好了"}\n```'
 
-        daemon.provider = type("P", (), {"complete": staticmethod(complete)})()
+        daemon.acp_worker = _StubAcpWorker(finish)
         await daemon._run_subagent_task(daemon.store.claim_subagent_task())
         await asyncio.gather(*daemon._subagent_wakeups)
         assert [r["ok"] for r in results] == [True] * 5 + [False]
         assert results[-1]["error"] == "subagent_message_rate_limited"
         prompt = daemon._request_webhook_turn.await_args_list[-1].args[0]
         assert "没有读到你发的消息" in prompt and "问题4" in prompt
+        assert daemon.message_running_subagent(task_id, "还在吗")["error"] == "task_not_running"
         daemon.store.close()
-    asyncio.run(run())
 
-
-def test_worker_block_suspends_until_planner_message(tmp_path):
-    async def run():
-        daemon = MomoiDaemon(config(str(tmp_path)))
-        task_id = daemon.store.create_subagent_task("turn", next(iter(daemon.channels)), "开空调", "开空调")["id"]
-
-        async def wake(prompt, *_args, **_kwargs):
-            if "开哪层" in prompt:
-                await asyncio.sleep(0.05)
-                daemon.message_running_subagent(task_id, "二楼")
-            return AgentReply([])
-
-        daemon._request_webhook_turn = wake
-        seen = []
-
-        async def complete(_system, messages, *_args, **_kwargs):
-            seen.append(messages[-1]["content"])
-            if len(seen) == 1:
-                return ProviderResponse([], [ToolCall("b", "subagent_block", {"reason": "开哪层？"})])
-            return ProviderResponse([], [ToolCall("f", "subagent_finish", {
-                "outcome": "succeeded", "summary": "已开二楼", "output_refs": []})])
-
-        daemon.provider = type("P", (), {"complete": staticmethod(complete)})()
-        await asyncio.wait_for(daemon._run_subagent_task(daemon.store.claim_subagent_task()), 5)
-        await asyncio.gather(*daemon._subagent_wakeups)
-        assert len(seen) == 2 and "<planner_message" in str(seen[1]) and "二楼" in str(seen[1])
-        assert daemon.store.subagent_task(task_id)["status"] == "succeeded"
-        daemon.store.close()
-    asyncio.run(run())
-
-
-def test_worker_block_times_out_as_blocked(tmp_path, monkeypatch):
-    real_wait_for = asyncio.wait_for
-
-    async def short_wait_for(awaitable, timeout):
-        return await real_wait_for(awaitable, min(timeout, 0.01))
-
-    monkeypatch.setattr(subagent_workflow.asyncio, "wait_for", short_wait_for)
-
-    async def run():
-        daemon = MomoiDaemon(config(str(tmp_path)))
-        daemon._request_webhook_turn = AsyncMock(return_value=AgentReply([]))
-        task_id = daemon.store.create_subagent_task("turn", next(iter(daemon.channels)), "开空调", "开空调")["id"]
-        calls = 0
-
-        async def complete(*_args, **_kwargs):
-            nonlocal calls
-            calls += 1
-            return ProviderResponse([], [ToolCall("b", "subagent_block", {"reason": "开哪层？", "timeout_seconds": 30})])
-
-        daemon.provider = type("P", (), {"complete": staticmethod(complete)})()
-        await daemon._run_subagent_task(daemon.store.claim_subagent_task())
-        await asyncio.gather(*daemon._subagent_wakeups)
-        task = daemon.store.subagent_task(task_id)
-        assert calls == 1 and task["status"] == "blocked" and "开哪层？" in task["summary"]
-        prompts = [call.args[0] for call in daemon._request_webhook_turn.await_args_list]
-        assert "已挂起等你回复" in prompts[0] and "已结束" in prompts[-1]
-        daemon.store.close()
     asyncio.run(run())
 
 
@@ -320,6 +234,7 @@ def test_replayed_turn_sees_earlier_workers_before_dispatching(tmp_path):
             ToolCall("d", "create_subagent", {"title": "另一件事", "task": "查天气"}), request)
         assert third["ok"]
         daemon.store.close()
+
     asyncio.run(run())
 
 
@@ -343,6 +258,7 @@ def test_unnotified_result_is_resent_after_restart(tmp_path):
         daemon._resend_subagent_wakeups()
         daemon._request_webhook_turn.assert_not_awaited()
         daemon.store.close()
+
     asyncio.run(run())
 
 
@@ -360,6 +276,7 @@ def test_resend_skips_wake_turn_that_already_completed(tmp_path):
         daemon._request_webhook_turn.assert_not_awaited()
         assert daemon.store.subagent_task(task["id"])["notified_at"] is not None
         daemon.store.close()
+
     asyncio.run(run())
 
 
@@ -405,8 +322,10 @@ def test_voice_call_result_falls_back_to_text_channel(tmp_path):
         class Call:
             dialogue_channel = "onebot"
             active = True
+
             def routing_context(self):
                 return {}
+
             def session_valid(self, _context):
                 return self.active
 
@@ -432,57 +351,23 @@ def test_bm25_scores_chinese_bigrams_and_ascii_words():
 def test_worker_task_and_planner_message_escape_xml(tmp_path):
     from xml.etree import ElementTree
 
-    async def run():
-        daemon = MomoiDaemon(config(str(tmp_path)))
-        daemon._request_webhook_turn = AsyncMock(return_value=AgentReply([]))
-        seen = []
-        calls = 0
+    prompt = build_worker_prompt(
+        {"id": "t1", "title": '标题 "含引号" & <tag>', "task": "正文 a < b & </task> 注入"},
+        workdir=tmp_path,
+        now="2027-01-01T12:00:00+08:00",
+    )
+    task_xml = prompt[prompt.index("<task "):]
+    task_root = ElementTree.fromstring(task_xml)
+    assert task_root.tag == "task"
+    assert task_root.attrib["title"] == '标题 "含引号" & <tag>'
+    assert task_root.text.strip() == "正文 a < b & </task> 注入"
 
-        async def complete(_system, messages, *_args, **_kwargs):
-            nonlocal calls
-            calls += 1
-            seen.append(list(messages))
-            if calls == 1:
-                daemon._subagent_inboxes[task["id"]].append({
-                    "id": 'msg-"1"<&>',
-                    "message": "注意 a < b & </planner_message> 注入",
-                })
-                return ProviderResponse([], [ToolCall("r", "subagent_report", {"progress": "收到"})])
-            return ProviderResponse([], [ToolCall("f", "subagent_finish", {
-                "outcome": "succeeded", "summary": "完成", "output_refs": [],
-            })])
-
-        daemon.provider = type("P", (), {"complete": staticmethod(complete)})()
-        channel = next(iter(daemon.channels))
-        daemon.store.create_subagent_task(
-            "turn", channel, '标题 "含引号" & <tag>', "正文 a < b & </task> 注入"
-        )
-        task = daemon.store.claim_subagent_task()
-        await daemon._run_subagent_task(task)
-        await asyncio.gather(*daemon._subagent_wakeups)
-
-        task_xml = seen[0][0]["content"][0]["text"]
-        task_root = ElementTree.fromstring(task_xml)
-        assert task_root.tag == "task"
-        assert task_root.attrib["title"] == '标题 "含引号" & <tag>'
-        assert task_root.text.strip() == "正文 a < b & </task> 注入"
-
-        def _msg_text(msg):
-            content = msg.get("content")
-            if isinstance(content, str):
-                return content
-            if isinstance(content, list):
-                return "".join(str(b.get("text", "")) for b in content if isinstance(b, dict))
-            return ""
-
-        planner_msg_text = next(
-            _msg_text(m) for m in seen[1]
-            if "<planner_message" in _msg_text(m)
-        )
-        xml_part = planner_msg_text.split("\n派发者发来的消息", 1)[0]
-        planner_root = ElementTree.fromstring(xml_part)
-        assert planner_root.tag == "planner_message"
-        assert planner_root.attrib["id"] == 'msg-"1"<&>'
-        assert planner_root.text.strip() == "注意 a < b & </planner_message> 注入"
-        daemon.store.close()
-    asyncio.run(run())
+    followup = build_planner_followup_prompt([{
+        "id": 'msg-"1"<&>',
+        "message": "注意 a < b & </planner_message> 注入",
+    }])
+    xml_part = followup.split("\n\n请根据派发者的补充", 1)[0]
+    planner_root = ElementTree.fromstring(xml_part)
+    assert planner_root.tag == "planner_message"
+    assert planner_root.attrib["id"] == 'msg-"1"<&>'
+    assert planner_root.text.strip() == "注意 a < b & </planner_message> 注入"

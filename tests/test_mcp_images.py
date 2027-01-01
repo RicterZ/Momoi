@@ -48,7 +48,7 @@ async def execute_batch(daemon, blocks, *, is_error=False):
 
     request = ToolBatchRequest(
         response=response, messages=messages, request_tools=[{"name": name}],
-        tools=[], enable_tool_groups={}, current_events=[], draft=TurnDraft(),
+        tools=[], current_events=[], draft=TurnDraft(),
         harness=TurnHarness.for_stage("owner"), execution=TurnExecutionSpec("owner"),
         source_event_id="", turn_id="images", call_id="round-1", round_number=1,
         delivery_channel=daemon.channel, heartbeat_owner_event_revision=None,

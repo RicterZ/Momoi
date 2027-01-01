@@ -3,7 +3,6 @@ from typing import Any
 
 from ...config.heartbeat_activities import HeartbeatPlan, select_activity
 from ...models import IncomingMessage, ToolCall, TurnDraft
-from .tool_surface import ToolSurface
 from ..tool_contracts.context import recall_correction
 
 
@@ -106,53 +105,3 @@ async def recall_owner_context(
         **({"reflection_note": "复盘记忆可能过时，仅作辅助；以当前证据为准。"} if recalled.get("reflection_records") else {}),
         "episodes": recalled.get("episode_records", []),
     }
-
-
-def search_tools(
-    call: ToolCall,
-    *,
-    enable_tool_groups: dict[str, list[dict[str, Any]]],
-    tool_surface: ToolSurface,
-) -> dict[str, object]:
-    query = call.arguments.get("query")
-    limit = call.arguments.get("limit", 5)
-    if not isinstance(query, str) or not query.strip() or type(limit) is not int or not 1 <= limit <= 20:
-        return {"ok": False, "error": "invalid_tool_search"}
-    query = " ".join(query.casefold().split())
-    terms = query.replace("_", " ").replace("-", " ").split()
-    matches = []
-    for group, specs in enable_tool_groups.items():
-        service_description = tool_surface.mcp_group_description(group).casefold()
-        service_hit = query in group.casefold() or query in service_description
-        for spec in specs:
-            name = spec["name"]
-            lower_name = name.casefold()
-            description = str(spec.get("description") or "").casefold()
-            score = 1000 if query == lower_name else 0
-            score += 300 if lower_name.startswith(query) else 0
-            score += 200 if query in lower_name else 0
-            score += 100 if query in description else 0
-            score += 50 if service_hit else 0
-            score += sum((25 if term in lower_name else 0) + (10 if term in description else 0) for term in terms)
-            if score:
-                matches.append((score, name, spec))
-    matches.sort(key=lambda item: (-item[0], item[1]))
-    return {
-        "ok": True,
-        "tools": [{"name": spec["name"], "description": str(spec.get("description") or "")} for _, _, spec in matches[:limit]],
-        "total": len(matches), "has_more": len(matches) > limit,
-        **({"message": "未找到匹配工具，请换用服务名、工具名或其他关键词。"} if not matches else {}),
-    }
-
-
-def enable_tools(call: ToolCall, *, enable_tool_groups, tools, tool_surface):
-    names = call.arguments.get("tools")
-    if not isinstance(names, list) or not 1 <= len(names) <= 20 or any(not isinstance(name, str) or not name.strip() for name in names):
-        return {"ok": False, "error": "invalid_tool_enable"}
-    names = list(dict.fromkeys(names))
-    catalog = {spec["name"]: spec for specs in enable_tool_groups.values() for spec in specs}
-    unknown = [name for name in names if name not in catalog]
-    if unknown:
-        return {"ok": False, "error": "unknown_tools", "tools": unknown}
-    newly_loaded = tool_surface.append_visible(tools, [catalog[name] for name in names])
-    return {"ok": True, "enabled_tools": names, "newly_loaded_tools": newly_loaded}
