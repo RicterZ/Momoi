@@ -688,62 +688,54 @@ def test_worker_config_parsing_and_validation(tmp_path):
         parse_config(bad, tmp_path / "config.json", providers=config(str(tmp_path)).providers)
 
 
-def test_per_task_mcp_servers_scoping_and_validation(tmp_path):
-    from momoi.models import ToolCall
+def test_dsh_mcp_overlay_generation_and_planner_stays_clean(tmp_path, monkeypatch):
+    import stat
+    import yaml
+    from momoi.runtime.acp import write_dsh_mcp_overlay
 
-    script = _write_mock_server(tmp_path)
+    monkeypatch.setenv("HA_TOKEN", "tok-1")
+    monkeypatch.setattr(
+        "momoi.runtime.acp.mcp_bridge.shutil.which",
+        lambda cmd: "/usr/local/bin/npx" if cmd == "npx" else None,
+    )
     mcp_servers = {
-        "ha": {"url": "https://ha.test/mcp", "description": "HomeAssistant 智能家居"},
-        "bgmi": {"url": "https://bgmi.test/mcp", "description": "番剧订阅"},
+        "homeassistant": {
+            "url": "https://ha.test/mcp",
+            "headers": {"Authorization": "Bearer ${HA_TOKEN}"},
+            "description": "HomeAssistant 智能家居",
+        },
+        "brave-search": {
+            "command": "npx",
+            "args": ["-y", "@modelcontextprotocol/server-brave-search"],
+            "env": {"BRAVE_API_KEY": "${HA_TOKEN}"},
+            "description": "搜索",
+        },
+        "disabled_one": {"command": "echo", "disabled": True, "description": "off"},
     }
+    overlay = tmp_path / "dsh" / "mcp-overlay.yml"
+    mounted = write_dsh_mcp_overlay(mcp_servers, overlay)
+    assert mounted == ["homeassistant", "brave-search"]
+    assert stat.S_IMODE(overlay.stat().st_mode) == 0o600
+    docs = yaml.safe_load(overlay.read_text(encoding="utf-8"))
+    assert len(docs) == 2
+    assert docs[0]["op"] == "append"
+    assert docs[0]["entry"]["name"] == "@deepseek-ai/dsh-mcp-client"
+    assert docs[0]["entry"]["config"]["toolLoading"] == "on-demand"
+    assert docs[0]["entry"]["config"]["failOnStartupError"] is False
+    assert docs[0]["entry"]["config"]["transport"] == "streamable-http"
+    assert docs[1]["entry"]["config"]["transport"] == "stdio"
+    assert docs[1]["entry"]["config"]["command"] == "/usr/local/bin/npx"
 
-    async def run():
-        daemon = _make_daemon(tmp_path, script, mcp_servers=mcp_servers)
-        daemon._request_webhook_turn = AsyncMock(return_value=AgentReply([]))
-        channel = next(iter(daemon.channels))
-        try:
-            # Planner system prompt exposes compact MCP catalog.
-            system_text = "\n".join(b["text"] for b in daemon._system(planner=True))
-            assert "ha: HomeAssistant 智能家居" in system_text
-            assert "bgmi: 番剧订阅" in system_text
-
-            # Unknown mcp_servers rejected with available list.
-            req = type("R", (), {
-                "turn_id": "t-validate",
-                "delivery_channel": type("C", (), {"name": channel})(),
-            })()
-            bad = daemon.tool_batch._subagent_tool(
-                ToolCall("c1", "create_subagent", {"title": "坏", "task": "测试", "mcp_servers": ["nope"]}),
-                req,
-            )
-            assert not bad["ok"] and bad["error"] == "unknown_mcp_servers"
-            assert bad["available"] == ["bgmi", "ha"]
-
-            # Explicit [] mounts 0 MCP servers.
-            t0 = daemon.store.create_subagent_task("turn-0", channel, "零MCP", "纯脚本任务", mcp_servers=[])
-            await daemon._run_subagent_task(daemon.store.claim_subagent_task())
-            await asyncio.gather(*daemon._subagent_wakeups)
-            r0 = daemon.store.subagent_task(t0["id"])
-            assert r0["status"] == "succeeded" and "mcps= " in r0["summary"]
-
-            # Explicit ["ha"] mounts only ha.
-            t1 = daemon.store.create_subagent_task("turn-1", channel, "单MCP", "查HA", mcp_servers=["ha"])
-            await daemon._run_subagent_task(daemon.store.claim_subagent_task())
-            await asyncio.gather(*daemon._subagent_wakeups)
-            r1 = daemon.store.subagent_task(t1["id"])
-            assert r1["status"] == "succeeded" and "mcps=ha " in r1["summary"]
-
-            # Omitted (None) mounts all configured MCPs.
-            t2 = daemon.store.create_subagent_task("turn-2", channel, "全MCP", "默认")
-            await daemon._run_subagent_task(daemon.store.claim_subagent_task())
-            await asyncio.gather(*daemon._subagent_wakeups)
-            r2 = daemon.store.subagent_task(t2["id"])
-            assert r2["status"] == "succeeded" and "ha" in r2["summary"] and "bgmi" in r2["summary"]
-        finally:
-            await daemon.acp_worker.close()
-            daemon.store.close()
-
-    asyncio.run(run())
+    # Default dsh worker auto-attaches --patch <overlay>, and Planner system stays clean (no MCP/Skill catalog).
+    daemon = MomoiDaemon(replace(config(str(tmp_path)), mcp_servers=mcp_servers))
+    try:
+        assert "--patch" in daemon.acp_worker.args
+        assert str(daemon._acp_mcp_overlay_path) in daemon.acp_worker.args
+        system_text = "\n".join(b["text"] for b in daemon._system(planner=True))
+        assert "HomeAssistant 智能家居" not in system_text
+        assert "mcp-install" not in system_text
+    finally:
+        daemon.store.close()
 
 
 def test_dsh_skills_link_sync_and_planner_stays_skill_free(tmp_path):

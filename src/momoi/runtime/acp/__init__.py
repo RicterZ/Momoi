@@ -4,6 +4,7 @@ from .mcp_bridge import (
     extract_failed_mcp_server,
     read_only_mcp_tools,
     sync_dsh_skills_link,
+    write_dsh_mcp_overlay,
 )
 from .permissions import PermissionDecision, evaluate_permission
 from .protocol import (
@@ -28,4 +29,5 @@ __all__ = [
     "parse_worker_result",
     "read_only_mcp_tools",
     "sync_dsh_skills_link",
+    "write_dsh_mcp_overlay",
 ]

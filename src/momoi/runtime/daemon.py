@@ -32,7 +32,7 @@ from .agent.model_round import ModelRoundRunner
 from .agent.tool_batch import ToolBatchExecutor
 from .agent.tool_executor import ToolExecutor, artifact_root, tool_result_root
 from .agent.tool_surface import ToolSurface
-from .acp import AcpClient, sync_dsh_skills_link
+from .acp import AcpClient, sync_dsh_skills_link, write_dsh_mcp_overlay
 from .dispatch import AgentWorker, CommandRouter, OutboxWorker, Scheduler
 from .turns import TurnRunner
 from .workflows.owner import OwnerUpdateController
@@ -173,14 +173,27 @@ class MomoiDaemon(
             managed_by_acp=True,
         )
         acp_env = self._build_acp_env(config)
+        acp_args = tuple(config.worker.args)
+        self._acp_mcp_overlay_path: Path | None = None
+        self._acp_mcp_overlay_generation: int = -1
         if "DSH_HOME" in acp_env:
+            dsh_home = Path(acp_env["DSH_HOME"])
             try:
-                sync_dsh_skills_link(Path(acp_env["DSH_HOME"]), config.workspace or config.database.parent)
+                sync_dsh_skills_link(dsh_home, config.workspace or config.database.parent)
             except OSError:
                 log_event(logger, logging.WARNING, "acp_skills_link_failed", exc_info=True)
+            if Path(config.worker.command).name == "dsh" and "--patch" not in acp_args:
+                overlay_path = (dsh_home / "mcp-overlay.yml").resolve()
+                try:
+                    write_dsh_mcp_overlay(self.mcp.configs, overlay_path)
+                    self._acp_mcp_overlay_path = overlay_path
+                    self._acp_mcp_overlay_generation = getattr(self.mcp, "generation", 0)
+                    acp_args = (*acp_args, "--patch", str(overlay_path))
+                except OSError:
+                    log_event(logger, logging.WARNING, "acp_mcp_overlay_write_failed", exc_info=True)
         self.acp_worker = AcpClient(
             config.worker.command,
-            config.worker.args,
+            acp_args,
             env=acp_env,
         )
         self.tool_surface = ToolSurface(

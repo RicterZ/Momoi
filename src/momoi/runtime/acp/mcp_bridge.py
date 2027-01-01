@@ -9,6 +9,8 @@ import shutil
 from pathlib import Path
 from typing import Any
 
+import yaml
+
 from ...mcp.config import expand_mcp_value
 from ...observability.events import log_event
 from ...skills import Skills
@@ -95,6 +97,102 @@ def extract_failed_mcp_server(error_message: str) -> str | None:
     """Extract the MCP server name from an ACP session/new connection error."""
     match = _MCP_CLIENT_ERROR_RE.search(error_message)
     return match.group(1) if match else None
+
+
+def write_dsh_mcp_overlay(
+    servers: dict[str, dict[str, Any]] | None,
+    overlay_path: Path,
+) -> list[str]:
+    """Generate a dsh --patch YAML overlay mounting Momoi MCP servers with on-demand tool loading.
+
+    Returns the list of server names written into the overlay. File permissions are
+    restricted to 0600 because expanded headers/env may contain credentials.
+    """
+    entries: list[dict[str, Any]] = []
+    mounted: list[str] = []
+    used_names: set[str] = set()
+    for name, raw in (servers or {}).items():
+        if not isinstance(raw, dict) or raw.get("disabled", False):
+            continue
+        safe = re.sub(r"[^A-Za-z0-9_-]", "_", name)[:32] or "mcp"
+        if safe in used_names:
+            continue
+        try:
+            conf = _translate_dsh_plugin_config(safe, raw)
+        except ValueError as error:
+            log_event(
+                logger,
+                logging.WARNING,
+                "acp_mcp_server_config_skipped",
+                server=name,
+                reason=str(error),
+            )
+            continue
+        if conf is None:
+            continue
+        used_names.add(safe)
+        mounted.append(name)
+        entries.append({
+            "op": "append",
+            "entry": {
+                "id": f"momoi-mcp-{safe}",
+                "name": "@deepseek-ai/dsh-mcp-client",
+                "config": conf,
+            },
+        })
+
+    overlay_path.parent.mkdir(parents=True, exist_ok=True)
+    content = yaml.safe_dump(entries, sort_keys=False, allow_unicode=True)
+    tmp_path = overlay_path.with_suffix(".yml.tmp")
+    fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(content)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
+    os.replace(tmp_path, overlay_path)
+    return mounted
+
+
+def _translate_dsh_plugin_config(safe_name: str, config: dict[str, Any]) -> dict[str, Any] | None:
+    base: dict[str, Any] = {
+        "serverName": safe_name,
+        "toolLoading": "on-demand",
+        "failOnStartupError": False,
+    }
+    command = config.get("command")
+    url = config.get("url") or config.get("baseUrl") or config.get("serverUrl")
+    if isinstance(command, str) and command.strip():
+        resolved_cmd = _resolve_stdio_command(expand_mcp_value(command.strip()))
+        args = [expand_mcp_value(str(arg)) for arg in (config.get("args") or [])]
+        env = {
+            str(key): expand_mcp_value(str(val))
+            for key, val in (config.get("env") or {}).items()
+        }
+        result: dict[str, Any] = {
+            **base,
+            "transport": "stdio",
+            "command": resolved_cmd,
+            "args": args,
+            "env": env,
+        }
+        if isinstance(config.get("cwd"), str) and config["cwd"].strip():
+            result["cwd"] = expand_mcp_value(config["cwd"].strip())
+        return result
+    if isinstance(url, str) and url.strip():
+        expanded_url = expand_mcp_value(url.strip())
+        headers = {
+            str(key): expand_mcp_value(str(val))
+            for key, val in (config.get("headers") or {}).items()
+        }
+        return {
+            **base,
+            "transport": "streamable-http",
+            "url": expanded_url,
+            "headers": headers,
+        }
+    return None
 
 
 def sync_dsh_skills_link(dsh_home: Path, workspace: Path) -> Path:

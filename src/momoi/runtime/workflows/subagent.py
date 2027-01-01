@@ -28,6 +28,7 @@ from ..acp import (
     extract_failed_mcp_server,
     parse_worker_result,
     read_only_mcp_tools,
+    write_dsh_mcp_overlay,
 )
 from ..tool_contracts.subagent import ARTIFACT_KINDS, MAX_ARTIFACTS
 
@@ -218,6 +219,20 @@ class SubagentWorkflow:
             return dict(self.config.mcp_servers)
         return {}
 
+    async def _sync_dsh_mcp_overlay_if_changed(self, mcp_configs: dict[str, dict[str, Any]]) -> bool:
+        """Return True if MCP servers are managed via dsh --patch root overlay."""
+        overlay_path = getattr(self, "_acp_mcp_overlay_path", None)
+        if overlay_path is None:
+            return False
+        current_gen = getattr(getattr(self, "mcp", None), "generation", 0)
+        if current_gen != getattr(self, "_acp_mcp_overlay_generation", -1):
+            write_dsh_mcp_overlay(mcp_configs, overlay_path)
+            self._acp_mcp_overlay_generation = current_gen
+            if self.acp_worker.is_running:
+                log_event(logger, logging.INFO, "acp_process_restarting_for_mcp_reload")
+                await self.acp_worker.close()
+        return True
+
     async def _open_acp_session(
         self,
         workdir: Path,
@@ -226,7 +241,8 @@ class SubagentWorkflow:
         task_id: str,
     ) -> tuple[str, list[str]]:
         """Create an ACP session with resilient MCP passthrough and crash recovery."""
-        mcp_servers = build_acp_mcp_servers(mcp_configs)
+        uses_overlay = await self._sync_dsh_mcp_overlay_if_changed(mcp_configs)
+        mcp_servers = [] if uses_overlay else build_acp_mcp_servers(mcp_configs)
         unavailable: list[str] = []
         restarted = False
         while True:
