@@ -30,6 +30,7 @@ def test_retired_config_stage_is_removed_without_touching_other_settings():
             'stages': {
                 'memory_maintenance': 'low',
                 'weekly_reflection': 'medium',
+                'worker_review': 'low',
                 'owner': 'high',
             }
         }

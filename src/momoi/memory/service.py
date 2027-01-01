@@ -3,7 +3,6 @@ import sqlite3
 import time
 from collections.abc import Callable, Mapping, Sequence
 
-from .retrieval.bm25 import bm25_scores
 from .retrieval.triggers import gated_scoped_memories, triggered_memories
 from .metadata import MemoryFilters, TagCatalog, validate_scope
 from .writing.models import MemoryPlan, MemoryPlanner
@@ -46,14 +45,6 @@ class Memory:
     def gated_scoped(self, scope: str, text: str | Sequence[str], *, limit: int = 12, token_budget: int = 2400):
         """Dual-layer gate for scoped memories: empty triggers stay always-in-scope; non-empty triggers gate on text."""
         return gated_scoped_memories(self.repository, validate_scope(scope), text, limit=limit, token_budget=token_budget)
-
-    def bm25_scoped(self, text: str, *, scope: str, kinds: Sequence[str]):
-        """BM25 of a text against every live memory of one scope; IDF comes from that scope only."""
-        rows = self.repository.recall_rows(now=time.time(), filters={"scope": validate_scope(scope), "kinds": list(kinds)})
-        if not rows or not text.strip():
-            return []
-        scores = bm25_scores(text, [f"{row['key']}\n{row['content']}" for row in rows])
-        return [{**row, "bm25": score} for row, score in zip(rows, scores)]
 
     async def search(
         self, query: str | list[MemoryRecallQuery], limit: int = 6, *,

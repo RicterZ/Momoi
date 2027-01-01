@@ -55,7 +55,6 @@ class DashboardStore:
                 ).fetchone()[0]
             ),
         }
-        counts["reflection_candidates"] = len(self.reflection_candidates())
         latest_message = self._db.execute(
             """SELECT MAX(created_at) FROM messages
                WHERE role IN ('user', 'event') OR delivery_state IN
@@ -96,6 +95,7 @@ class DashboardStore:
                       expires_at, meta_json
                FROM memories AS m
                WHERE {LIVE_MEMORY_SQL}
+                 AND m.scope_key <> 'worker'
                ORDER BY CASE m.activation
                           WHEN 'always' THEN 0
                           WHEN 'recent' THEN 1
@@ -130,7 +130,7 @@ class DashboardStore:
                 scope = item["scope"]
                 item["scope_label"] = (
                     f"Goal · {goal_titles.get(scope[5:], scope[5:])}" if scope.startswith("goal:")
-                    else {"heartbeat": "心跳", "webhook": "Webhook", "worker": "Worker"}.get(scope, scope)
+                    else {"heartbeat": "心跳", "webhook": "Webhook"}.get(scope, scope)
                 )
             results.append(item)
         return results

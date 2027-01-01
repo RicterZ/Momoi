@@ -21,12 +21,10 @@ from .workflows import (
 from .workflows.episode_memory_maintenance import EpisodeMemoryMaintenanceWorkflow
 from .workflows.memory_verification import MemoryVerificationWorkflow
 from .workflows.subagent import SubagentWorkflow
-from .workflows.worker_review import WorkerReviewWorkflow
 
 
 class TurnRunner(
     SubagentWorkflow,
-    WorkerReviewWorkflow,
     EpisodeMemoryMaintenanceWorkflow,
     MemoryVerificationWorkflow,
     CurrentStateWorkflow,

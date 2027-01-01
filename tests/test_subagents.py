@@ -429,61 +429,6 @@ def test_bm25_scores_chinese_bigrams_and_ascii_words():
     assert bm25_scores("任何", []) == []
 
 
-def test_worker_practice_selection_applies_bm25_threshold():
-    floor = subagent_workflow.WORKER_PRACTICE_MIN_BM25
-    rows = [{"id": 1, "key": "a", "content": "x", "bm25": floor - 0.01},
-            {"id": 2, "key": "b", "content": "y", "bm25": floor + 3},
-            {"id": 3, "key": "c", "content": "z", "bm25": floor}]
-    assert [row["id"] for row in subagent_workflow.select_worker_practices(rows)] == [2, 3]
-
-
-def test_worker_task_carries_scored_worker_practices_only(tmp_path, monkeypatch):
-    import json
-    from momoi.models import IncomingMessage
-    from momoi.runtime.tool_contracts.context import recall_search_arguments
-    from tests.support import seed_memory
-
-    async def run():
-        daemon = MomoiDaemon(config(str(tmp_path)))
-        daemon._request_webhook_turn = AsyncMock(return_value=AgentReply([]))
-        event = IncomingMessage("e", "owner", "x", time.time(), time.time())
-        for key, scope, content, kind in (("practice.search.rate-limit", "worker", "两次搜索之间间隔几秒", "practice"),
-                                          ("practice.search.global", "", "全局记忆不该注入", "practice"),
-                                          ("pref.search.worker", "worker", "搜索时非经验不该注入", "preference")):
-            memory_id = seed_memory(daemon.store, event, key=key, content=content, kind=kind,
-                                    activation="scoped" if scope else "recall")
-            with daemon.store._db:
-                daemon.store._db.execute("UPDATE memories SET scope_key=?, meta_json=? WHERE id=?", (scope, json.dumps(
-                    {"scope": scope, "triggers": ["搜索"], "verification": "verified", "pitfalls": ["429 后先等"]},
-                    ensure_ascii=False), memory_id))
-        seen = []
-
-        async def complete(_system, messages, *_args, **_kwargs):
-            content = messages[0]["content"]
-            assert isinstance(content, list) and content[-1]["cache_control"] == {"type": "ephemeral"}
-            seen.append("".join(str(b.get("text", "")) for b in content if isinstance(b, dict)))
-            return ProviderResponse([], [ToolCall("f", "subagent_finish", {"outcome": "succeeded", "summary": "完成", "output_refs": []})])
-
-        daemon.provider = type("P", (), {"complete": staticmethod(complete)})()
-        channel = next(iter(daemon.channels))
-        monkeypatch.setattr(subagent_workflow, "WORKER_PRACTICE_MIN_BM25", 0.1)
-        monkeypatch.setattr(subagent_workflow, "WORKER_PRACTICE_INJECT", False)
-        daemon.store.create_subagent_task("turn", channel, "影子", "搜索一下店铺")
-        await daemon._run_subagent_task(daemon.store.claim_subagent_task())
-        assert "<practices>" not in seen.pop()
-        monkeypatch.setattr(subagent_workflow, "WORKER_PRACTICE_INJECT", True)
-        for title, text in (("查资料", "搜索一下店铺"), ("关灯", "关客厅灯")):
-            daemon.store.create_subagent_task("turn", channel, title, text)
-            await daemon._run_subagent_task(daemon.store.claim_subagent_task())
-        assert "<practices>" in seen[0] and "两次搜索之间间隔几秒" in seen[0] and "<pitfall>429 后先等</pitfall>" in seen[0]
-        assert "全局记忆不该注入" not in seen[0] and "非经验不该注入" not in seen[0] and "<practices>" not in seen[1]
-        with pytest.raises(ValueError):
-            recall_search_arguments({"scope": "worker"})
-        assert daemon.store.memories.triggered("搜索", scope="")[0]["key"] == "practice.search.global"
-        daemon.store.close()
-    asyncio.run(run())
-
-
 def test_worker_task_and_planner_message_escape_xml(tmp_path):
     from xml.etree import ElementTree
 

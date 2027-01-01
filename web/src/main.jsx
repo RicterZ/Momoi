@@ -1329,21 +1329,16 @@ function Reflections({ refreshKey, token, routeParam }) {
 function Memories({ refreshKey, token, onMutated }) {
   const [activation, setActivation] = useState("always");
   const [query, setQuery] = useState("");
-  const candidateMode = activation === "reflection";
-  const path = candidateMode ? "/api/reflection-candidates" : "/api/memories?limit=400";
   return (
-    <DataView key={candidateMode ? "reflection" : "confirmed"} path={path} refreshKey={refreshKey} token={token}>
-      {(data) => <MemoryInventory candidateMode={candidateMode}
-        items={data.items.map(item => candidateMode
-          ? { ...item, resource: "reflection-candidates", identity: `candidate:${item.id}`,
-              activation: item.status === "pending" ? "pending" : "observation" }
-          : { ...item, resource: "memories", identity: `memory:${item.id}` })}
+    <DataView path="/api/memories?limit=400" refreshKey={refreshKey} token={token}>
+      {(data) => <MemoryInventory
+        items={data.items.map(item => ({ ...item, resource: "memories", identity: `memory:${item.id}` }))}
         {...{ token, onMutated, activation, setActivation, query, setQuery }} />}
     </DataView>
   );
 }
 
-function MemoryInventory({ candidateMode = false, items, token, onMutated, activation, setActivation, query, setQuery }) {
+function MemoryInventory({ items, token, onMutated, activation, setActivation, query, setQuery }) {
   const confirm = useConfirm();
   const [editingId, setEditingId] = useState(null);
   const [draft, setDraft] = useState("");
@@ -1360,7 +1355,7 @@ function MemoryInventory({ candidateMode = false, items, token, onMutated, activ
       await api(`/api/${item.resource}/${item.id}`, {
         method: "PATCH",
         token,
-        body: { content: draft, ...(candidateMode ? { revision: item.revision } : (item.activation === "recall" || item.activation === "scoped") ? { triggers: triggerDraft.split("\n").map(word => word.trim()).filter(Boolean) } : {}) },
+        body: { content: draft, ...((item.activation === "recall" || item.activation === "scoped") ? { triggers: triggerDraft.split("\n").map(word => word.trim()).filter(Boolean) } : {}) },
       });
       setEditingId(null);
       onMutated();
@@ -1374,9 +1369,7 @@ function MemoryInventory({ candidateMode = false, items, token, onMutated, activ
   async function remove(item) {
     const ok = await confirm({
       title: "删除这条记忆？",
-      message: candidateMode
-        ? "删除这条候选，后续复盘不会恢复同一条候选。原始日记保留。"
-        : "删掉之后 Momoi 不会再使用它，也找不回来了。",
+      message: "删掉之后 Momoi 不会再使用它，也找不回来了。",
       confirmLabel: "删除记忆",
       cancelLabel: "先留着",
     });
@@ -1384,29 +1377,13 @@ function MemoryInventory({ candidateMode = false, items, token, onMutated, activ
     setBusyId(item.identity);
     setError("");
     try {
-      await api(`/api/${item.resource}/${item.id}`, { method: "DELETE", token, ...(candidateMode ? { body: { revision: item.revision } } : {}) });
+      await api(`/api/${item.resource}/${item.id}`, { method: "DELETE", token });
       onMutated();
     } catch (err) {
       setError(err.message);
     } finally {
       setBusyId(null);
     }
-  }
-
-  async function admit(item) {
-    const ok = await confirm({ title: "提交记忆审核？",
-      message: "Momoi 会先检查重复和冲突，审核通过后才写入或合并记忆。",
-      confirmLabel: "提交审核", cancelLabel: "继续观察" });
-    if (!ok) return;
-    setBusyId(item.identity);
-    setError("");
-    try {
-      await api(`/api/reflection-candidates/${item.id}/admit`, {
-        method: "POST", token, body: { revision: item.revision },
-      });
-      onMutated();
-    } catch (err) { setError(err.message); }
-    finally { setBusyId(null); }
   }
 
   async function toggleActivation(item) {
@@ -1437,27 +1414,24 @@ function MemoryInventory({ candidateMode = false, items, token, onMutated, activ
     }
   }
 
-  const labels = candidateMode ? { observation: "观察记忆", pending: "待准入记忆" } : activationLabels;
+  const labels = activationLabels;
 
-  const matched = filterMemories(items, { activation: candidateMode ? "all" : activation, query });
-  const tagCounts = candidateMode ? [] : memoryTagCounts(matched);
+  const matched = filterMemories(items, { activation, query });
+  const tagCounts = memoryTagCounts(matched);
   const activeTags = tagFilter.filter((tag) => tagCounts.some((entry) => entry.tag === tag));
   const visible = filterMemories(matched, { tags: activeTags });
-  const groups = candidateMode
-    ? ["pending", "observation"].map((name) => ({ key: name, label: labels[name], items: visible.filter((item) => item.activation === name) }))
-      .filter((group) => group.items.length)
-    : groupMemories(visible, { by: activation === "scoped" ? "scope" : "tag" });
+  const groups = groupMemories(visible, { by: activation === "scoped" ? "scope" : "tag" });
   const toggleTag = (tag) => setTagFilter((tags) => tags.includes(tag) ? tags.filter((value) => value !== tag) : [...tags, tag]);
   return (
     <>
       <section className="section-tools memory-toolbar">
-        <p>{visible.length} / {items.length} 条记忆{candidateMode && " · Worker 执行复盘提炼的方法候选，审核后写入 Worker 领域记忆"}</p>
+        <p>{visible.length} / {items.length} 条记忆</p>
         <div className="memory-filters">
           <input className="dash-input" type="search" aria-label="搜索记忆" value={query} placeholder="内容、触发词或标签"
             onChange={(event) => setQuery(event.target.value)} />
         </div>
         <div className="dash-tabs" role="tablist" aria-label="记忆筛选">
-          {[...Object.entries(activationLabels), ["reflection", "Worker 经验"]].map(
+          {Object.entries(activationLabels).map(
             ([value, label]) => (
               <button
                 type="button"
@@ -1473,7 +1447,7 @@ function MemoryInventory({ candidateMode = false, items, token, onMutated, activ
           )}
         </div>
       </section>
-      {!candidateMode && !!tagCounts.length && (
+      {!!tagCounts.length && (
         <div className="memory-facets">
           <div className="memory-facet-list" role="group" aria-label="按主题筛选">
             {tagCounts.map(({ tag, label, count }) => (
@@ -1488,8 +1462,8 @@ function MemoryInventory({ candidateMode = false, items, token, onMutated, activ
       )}
       {error && <p className="form-error">{error}</p>}
       {groups.length ? (
-        <div className={`memory-groups${!candidateMode && groups.length > 1 ? " has-nav" : ""}`}>
-        {!candidateMode && groups.length > 1 && (
+        <div className={`memory-groups${groups.length > 1 ? " has-nav" : ""}`}>
+        {groups.length > 1 && (
           <div role="navigation" className="memory-group-nav" aria-label="记忆分组">
             {groups.map((group) => (
               <a key={group.key} href={`#memory-group-${encodeURIComponent(group.key)}`} onClick={(event) => {
@@ -1520,19 +1494,19 @@ function MemoryInventory({ candidateMode = false, items, token, onMutated, activ
                     </h2>
                     <div className="memory-badges">
                       <span className="status">
-                        {candidateMode ? `${item.count} 次独立观察${item.status === "blocked" ? " · 存在冲突" : ""}` : labels[item.activation] || item.activation}
+                        {labels[item.activation] || item.activation}
                       </span>
-                      {!candidateMode && item.activation === "recall" && item.skip_reinforcements?.count > 0 && (
+                      {item.activation === "recall" && item.skip_reinforcements?.count > 0 && (
                         <span className="status" title="话题维护中命中已有记忆跳过改写的独立话题计数">
                           命中 {item.skip_reinforcements.count} 话题
                         </span>
                       )}
-                      {!candidateMode && item.activation === "scoped" && isGatedScope(item.meta?.scope || item.scope || "") && (
+                      {item.activation === "scoped" && isGatedScope(item.meta?.scope || item.scope || "") && (
                         <span className="status" title={item.meta?.triggers?.length ? "仅在事件/任务命中闸门词时注入" : "未设闸门词，每次进入该领域常驻注入"}>
                           {item.meta?.triggers?.length ? "闸门词" : "域内常驻"}
                         </span>
                       )}
-                      {!candidateMode && !!item.meta?.tags?.length && <>
+                      {!!item.meta?.tags?.length && <>
                         <span className="memory-tag-divider" aria-hidden="true">//</span>
                         <div className="memory-chips" aria-label="主题标签">
                           {item.meta.tags.map(tag => <button type="button" className={`memory-tag${activeTags.includes(tag) ? " active" : ""}`} key={tag} title={`只看「${memoryTagLabel(tag)}」`} onClick={() => toggleTag(tag)}>{memoryTagLabel(tag)}</button>)}
@@ -1540,11 +1514,11 @@ function MemoryInventory({ candidateMode = false, items, token, onMutated, activ
                       </>}
                     </div>
                   </div>
-                  {(candidateMode || openIds.has(item.identity) || editingId === item.identity) && <MemoryMetadata item={item} />}
+                  {(openIds.has(item.identity) || editingId === item.identity) && <MemoryMetadata item={item} />}
                   {editingId === item.identity ? (
                     <textarea
                       aria-label="记忆内容"
-                      maxLength={candidateMode ? 1000 : 2000}
+                      maxLength={2000}
                       className="edit-area"
                       value={draft}
                       onChange={(event) => setDraft(event.target.value)}
@@ -1557,7 +1531,7 @@ function MemoryInventory({ candidateMode = false, items, token, onMutated, activ
                       return next;
                     })}>{item.content}</p>
                   )}
-                  {!candidateMode && (item.activation === "recall" || item.activation === "scoped") && editingId === item.identity && (
+                  {(item.activation === "recall" || item.activation === "scoped") && editingId === item.identity && (
                     <label className="memory-trigger-editor">{item.activation === "scoped" && isGatedScope(item.meta?.scope || item.scope || "") ? "闸门词" : "触发词"}
                       <textarea className="edit-area" aria-label="记忆触发词" rows={3}
                         value={triggerDraft} onChange={event => setTriggerDraft(event.target.value)}
@@ -1568,12 +1542,6 @@ function MemoryInventory({ candidateMode = false, items, token, onMutated, activ
                           ? "最多 8 个，每个不超过 40 字；当前领域不按输入文本做触发词闸门，触发词仅作保留。"
                           : "最多 8 个，每个不超过 40 字；仅全局召回记忆参与自动触发。"}</small>
                     </label>
-                  )}
-                  {candidateMode && item.review_state && (
-                    <p className="secondary">
-                      {({ pending: "等待审核", running: "正在审核", failed: "审核失败，可重新提交", completed: "审核未准入" })[item.review_state]}
-                      {item.review_reason && `：${item.review_reason}`}
-                    </p>
                   )}
                   <StampMeta
                     items={[
@@ -1592,10 +1560,6 @@ function MemoryInventory({ candidateMode = false, items, token, onMutated, activ
                     ]}
                   />
                   <div className="card-actions">
-                    {candidateMode && item.status === "pending" && editingId !== item.identity && (
-                      <button type="button" className="quiet-button" disabled={busyId === item.identity || ["pending", "running"].includes(item.review_state)}
-                        onClick={() => admit(item)}>提交审核</button>
-                    )}
                     {editingId === item.identity ? (
                       <>
                         <button
@@ -1616,7 +1580,7 @@ function MemoryInventory({ candidateMode = false, items, token, onMutated, activ
                       </>
                     ) : (
                       <>
-                        {!candidateMode && (item.activation === "always" || item.activation === "recall") && !item.meta?.scope && (
+                        {(item.activation === "always" || item.activation === "recall") && !item.meta?.scope && (
                           <button
                             type="button"
                             className="quiet-button"
@@ -1629,7 +1593,6 @@ function MemoryInventory({ candidateMode = false, items, token, onMutated, activ
                         <button
                           type="button"
                           className="quiet-button"
-                          disabled={candidateMode && ["pending", "running"].includes(item.review_state)}
                           onClick={() => {
                             setEditingId(item.identity);
                             setDraft(item.content);
@@ -1642,7 +1605,7 @@ function MemoryInventory({ candidateMode = false, items, token, onMutated, activ
                         <button
                           type="button"
                           className="quiet-button pink"
-                          disabled={busyId === item.identity || (candidateMode && ["pending", "running"].includes(item.review_state))}
+                          disabled={busyId === item.identity}
                           onClick={() => remove(item)}
                         >
                           删除
@@ -1660,9 +1623,7 @@ function MemoryInventory({ candidateMode = false, items, token, onMutated, activ
       ) : (
         <Empty text={query.trim()
           ? "没有找到匹配的记忆，试试其他关键词。"
-          : candidateMode
-            ? "暂无 Worker 经验候选。"
-            : "当前分类还没有记忆。"} />
+          : "当前分类还没有记忆。"} />
       )}
     </>
   );

@@ -43,6 +43,7 @@ def remove_retired_thinking_stages(raw: dict) -> None:
         stages.pop("memory_maintenance", None)
         stages.pop("plan_step", None)
         stages.pop("weekly_reflection", None)
+        stages.pop("worker_review", None)
 
 
 def load_config(path: str | Path) -> AppConfig:

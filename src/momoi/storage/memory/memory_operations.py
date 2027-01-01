@@ -45,37 +45,26 @@ class MemoryOperationStore:
         from ..episode.execution_evidence import eligible, bounded_result
 
         evidence = {}
-        for turn_id in (source_turn_id, *self._candidate_worker_turns(source_turn_id)):
-            rows = self._db.execute(
-                """SELECT payload_json FROM turn_journal WHERE turn_id=?
-                   AND item_type='assistant_exchange' AND trust='runtime' ORDER BY sequence DESC LIMIT 40""",
-                (turn_id,),
-            ).fetchall()
-            for row in reversed(rows):
-                exchange = eligible(json.loads(row["payload_json"]))
-                for tool in (exchange or {}).get("tools", []):
-                    result = tool["result"]
-                    if (tool["name"] == "memory_operation" or not tool["arguments_complete"]
-                            or not isinstance(result, dict) or result.get("ok") is not True
-                            or result.get("error") or result.get("ambiguous")
-                            or result.get("exit_code", 0) != 0
-                            or result.get("state") in {"accepted", "pending", "queued", "running"}):
-                        continue
-                    identifier = f"execution:{turn_id}:{tool['call_id']}"
-                    evidence[identifier] = json.dumps(
-                        {"tool": tool["name"], "arguments": bounded_result(tool["arguments"]),
-                         "result": bounded_result(result)}, ensure_ascii=False)
+        rows = self._db.execute(
+            """SELECT payload_json FROM turn_journal WHERE turn_id=?
+               AND item_type='assistant_exchange' AND trust='runtime' ORDER BY sequence DESC LIMIT 40""",
+            (source_turn_id,),
+        ).fetchall()
+        for row in reversed(rows):
+            exchange = eligible(json.loads(row["payload_json"]))
+            for tool in (exchange or {}).get("tools", []):
+                result = tool["result"]
+                if (tool["name"] == "memory_operation" or not tool["arguments_complete"]
+                        or not isinstance(result, dict) or result.get("ok") is not True
+                        or result.get("error") or result.get("ambiguous")
+                        or result.get("exit_code", 0) != 0
+                        or result.get("state") in {"accepted", "pending", "queued", "running"}):
+                    continue
+                identifier = f"execution:{source_turn_id}:{tool['call_id']}"
+                evidence[identifier] = json.dumps(
+                    {"tool": tool["name"], "arguments": bounded_result(tool["arguments"]),
+                     "result": bounded_result(result)}, ensure_ascii=False)
         return evidence
-
-    def _candidate_worker_turns(self, operation_id):
-        """Worker turns observed by the reflection candidate this operation admits."""
-        row = self._db.execute(
-            "SELECT events_json FROM reflection_candidates WHERE memory_operation_id=?", (operation_id,)
-        ).fetchone()
-        if row is None:
-            return []
-        sources = (source for event in json.loads(row["events_json"]) for source in event["sources"])
-        return list(dict.fromkeys(source.removeprefix("worker:") for source in sources if source.startswith("worker:")))
 
     def memory_operation_evidence_records(
         self, evidence: dict[str, str]
@@ -228,7 +217,7 @@ class MemoryOperationStore:
             )
 
     def validate_memory_scopes(self, requests, decisions):
-        allowed = {"", "heartbeat", "webhook", "worker"}
+        allowed = {"", "heartbeat", "webhook"}
         allowed.update("goal:" + row[0] for row in self._db.execute("SELECT id FROM goals"))
         scopes = [request["scope"] for request in requests if "scope" in request]
         for item in decisions:
@@ -268,19 +257,7 @@ class MemoryOperationStore:
                             and payload["evidence_times"][event_id] != row["received_at"])):
                     raise ValueError("memory_operation_evidence_changed")
             self.validate_memory_scopes(payload["requests"], plan.decisions)
-            result = self.memories.apply(plan, operation_id="owner-memory:" + str(batch["id"]))
-            candidate = self._db.execute(
-                "SELECT id FROM reflection_candidates WHERE memory_operation_id=? AND state='active'",
-                (batch['id'],),
-            ).fetchone()
-            if candidate:
-                decision = result['decisions'][0]
-                memory_ids = decision['memory_ids'] if decision['action'] in ('write', 'noop') else []
-                self._db.execute(
-                    "UPDATE reflection_candidates SET state=?,memory_id=?,updated_at=? WHERE id=?",
-                    ('admitted' if memory_ids else 'active', memory_ids[0] if memory_ids else None,
-                     now, candidate['id']),
-                )
+            self.memories.apply(plan, operation_id="owner-memory:" + str(batch["id"]))
             self._db.execute(
                 """UPDATE memory_operation_batches SET state='completed',result_json=?,error=NULL,updated_at=? WHERE id=?""",
                 (json.dumps(decisions, ensure_ascii=False), now, batch["id"]),

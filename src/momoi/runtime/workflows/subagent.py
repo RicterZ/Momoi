@@ -17,8 +17,6 @@ from uuid import uuid4
 from xml.sax.saxutils import escape, quoteattr
 
 from ...mcp.prompt import MCP_TOOL_POLICY
-from ...memory.metadata import WORKER_SCOPE
-from ...memory.text import estimate_tokens
 from ...models import TurnDraft
 from ...observability.events import log_event
 from ...tools.contracts.skills import SKILL_TOOL_POLICY
@@ -36,39 +34,7 @@ SUBAGENT_MESSAGE_LIMIT = 5
 SUBAGENT_MESSAGE_WINDOW_SECONDS = 60
 SUBAGENT_BLOCK_DEFAULT_SECONDS = 600
 SUBAGENT_BLOCK_MAX_SECONDS = 900
-WORKER_PRACTICE_LIMIT = 3
-WORKER_PRACTICE_TOKENS = 1200
-# False keeps matching in shadow mode: matches are only logged, never attached to the task.
-WORKER_PRACTICE_INJECT = True
-# Offline replay of 108 Worker tasks against the worker-scope practices, 2026-11-23.
-# Absolute BM25 shifts as the scope's corpus grows, so recheck once it has ~10 practices.
-WORKER_PRACTICE_MIN_BM25 = 15.0
 
-
-def select_worker_practices(scored):
-    eligible = sorted((row for row in scored if row["bm25"] >= WORKER_PRACTICE_MIN_BM25),
-                      key=lambda row: (row["bm25"], row["id"]), reverse=True)
-    selected, budget = [], WORKER_PRACTICE_TOKENS
-    for row in eligible:
-        cost = 64 + estimate_tokens(str(row["content"]) + row["key"])
-        if cost > budget:
-            continue
-        selected.append(row)
-        budget -= cost
-        if len(selected) >= WORKER_PRACTICE_LIMIT:
-            break
-    return selected
-
-
-def worker_practices_text(rows) -> str:
-    if not rows:
-        return ""
-    items = []
-    for row in rows:
-        pitfalls = "".join(f"<pitfall>{escape(item)}</pitfall>" for item in row["meta"].get("pitfalls", []))
-        items.append(f"<practice id={quoteattr(str(row['id']))}>{escape(str(row['content']))}{pitfalls}</practice>")
-    return ("\n<practices>\n以往同类任务里验证过的做法，适用时照做；与任务要求冲突时以任务为准。\n"
-            + "\n".join(items) + "\n</practices>")
 
 def validate_worker_artifacts(raw: Any, store: Any, workdir: Path) -> tuple[list[dict[str, str]], dict | None]:
     """Normalize Worker artifacts; each must already be deliverable by the sending layer."""
@@ -331,30 +297,18 @@ class SubagentWorkflow:
             before_round=before_round,
         )
         now = datetime.now(self.store.timezone).isoformat(timespec="seconds")
-        scored = self.memory.bm25_scoped(
-            f"{task['title']}\n{task['task']}", scope=WORKER_SCOPE, kinds=["practice"],
-        )
-        practices = select_worker_practices(scored)
         messages = [{"role": "user", "content": [{
             "type": "text",
             "text": (
                 f"<task id={quoteattr(str(task_id))} title={quoteattr(str(task['title']))} "
                 f"current_time={quoteattr(now)} "
                 f"workdir={quoteattr(str(self.tool_executor.artifact_root.resolve()))}>\n"
-                f"{escape(str(task['task']))}\n</task>" + (worker_practices_text(practices) if WORKER_PRACTICE_INJECT else "")
+                f"{escape(str(task['task']))}\n</task>"
             ),
             "cache_control": {"type": "ephemeral"},
         }]}]
         log_event(logger, logging.INFO, "subagent_started", task_id=task_id, turn_id=turn_id,
                   title=task["title"])
-        if scored:
-            log_event(logger, logging.INFO, "worker_practices_scored", task_id=task_id, turn_id=turn_id,
-                      threshold=WORKER_PRACTICE_MIN_BM25,
-                      scores=[{"id": row["id"], "key": row["key"], "bm25": round(row["bm25"], 4)} for row in scored])
-        if practices:
-            log_event(logger, logging.INFO, "worker_practices_matched", task_id=task_id, turn_id=turn_id,
-                      injected=WORKER_PRACTICE_INJECT, practices=[row["id"] for row in practices],
-                      keys=[row["key"] for row in practices])
         try:
             await self._run_tool_loop(
                 self._subagent_system(), messages, self.tool_surface.worker_specs(), [], TurnDraft(),

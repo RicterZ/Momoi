@@ -13,7 +13,6 @@ from ..episode.episode_claims import render_verified_claims
 
 
 from ..agenda.subagents import SUBAGENT_SCHEMA
-from ..agenda.worker_reviews import WORKER_REVIEW_SCHEMA
 from ..conversation.replyer import REPLYER_HISTORY_SCHEMA
 
 # Retired Plan storage; kept so older databases migrate in order.
@@ -906,9 +905,17 @@ def _drop_tool_discovery(database: sqlite3.Connection) -> None:
 
 def _add_worker_review(database: sqlite3.Connection) -> None:
     _add_turn_workflow(database, "worker_review")
-    for statement in WORKER_REVIEW_SCHEMA.split(";"):
-        if statement.strip():
-            database.execute(statement)
+    database.execute(
+        """CREATE TABLE IF NOT EXISTS worker_reviews (
+            task_id TEXT PRIMARY KEY,
+            local_date TEXT NOT NULL,
+            admitted INTEGER NOT NULL,
+            reasons_json TEXT NOT NULL DEFAULT '[]',
+            turn_id TEXT,
+            reviewed_at REAL NOT NULL
+        )"""
+    )
+    database.execute("CREATE INDEX IF NOT EXISTS idx_worker_reviews_date ON worker_reviews(local_date)")
 
 
 def _drop_worker_experience_candidates(database: sqlite3.Connection) -> None:

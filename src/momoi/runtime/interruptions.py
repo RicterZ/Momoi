@@ -28,7 +28,6 @@ TURN_INGRESS = {
     "goal": TurnIngressPolicy("yield"),
     "heartbeat": TurnIngressPolicy("yield"),
     "reflection": TurnIngressPolicy(),
-    "worker_review": TurnIngressPolicy(),
     "memory_verification": TurnIngressPolicy(),
     "memory_operation": TurnIngressPolicy(),
     "episode_memory_maintenance": TurnIngressPolicy(),

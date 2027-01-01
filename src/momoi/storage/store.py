@@ -38,7 +38,6 @@ from .semantic.semantic_sources import SemanticSourceStore
 from .ops.thinking import ThinkingStore
 from .ops.observability import ObservabilityStore
 from .ops.request_metrics import RequestMetricsRepository
-from .reflection.candidates import ReflectionCandidateStore
 from .reflection.reflection_records import ReflectionRecordStore
 from .reflection.reflection_schedule import ReflectionScheduleStore
 from .reflection.reflection_source import ReflectionSourceStore
@@ -63,7 +62,6 @@ from .ops.webhooks import WebhookStore
 from .core.lifecycle import LifecycleStore
 
 from .agenda.subagents import SubagentRepository
-from .agenda.worker_reviews import WorkerReviewStore
 from .repositories import RepositoryFacade
 from ..memory.storage.transactions import transaction
 
@@ -75,7 +73,6 @@ from .memory.verification import MemoryVerificationStore
 
 class Store(
     EpisodeMemoryMaintenanceStore,
-    WorkerReviewStore,
     MemoryVerificationStore,
     MemoryActivationStore,
     MemoryAccessStore,
@@ -91,7 +88,6 @@ class Store(
     ContextPlanStore,
     InboxStore,
     ReflectionScheduleStore,
-    ReflectionCandidateStore,
     ReflectionSourceStore,
     ReflectionRecordStore,
     HeartbeatStateStore,
