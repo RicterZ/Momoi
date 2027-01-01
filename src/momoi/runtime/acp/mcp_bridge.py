@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import logging
+import os
 import re
+import shutil
+from pathlib import Path
 from typing import Any
 
 from ...mcp.config import expand_mcp_value
@@ -42,11 +45,23 @@ def build_acp_mcp_servers(servers: dict[str, dict[str, Any]] | None) -> list[dic
     return result
 
 
+def _resolve_stdio_command(command: str) -> str:
+    candidate = Path(command).expanduser()
+    if candidate.is_absolute():
+        return str(candidate)
+    if os.sep in command or (os.altsep and os.altsep in command):
+        return os.path.abspath(candidate)
+    resolved = shutil.which(command)
+    if resolved is None:
+        raise ValueError(f"MCP command {command!r} not found in PATH")
+    return os.path.abspath(resolved)
+
+
 def _translate_server(name: str, config: dict[str, Any]) -> dict[str, Any] | None:
     command = config.get("command")
     url = config.get("url") or config.get("baseUrl") or config.get("serverUrl")
     if isinstance(command, str) and command.strip():
-        expanded_cmd = expand_mcp_value(command.strip())
+        expanded_cmd = _resolve_stdio_command(expand_mcp_value(command.strip()))
         expanded_args = [expand_mcp_value(str(arg)) for arg in (config.get("args") or [])]
         raw_env = config.get("env") or {}
         expanded_env = [

@@ -602,6 +602,10 @@ def test_permission_policy_modes(tmp_path):
 def test_mcp_bridge_translation_and_missing_env_skip(monkeypatch):
     monkeypatch.setenv("API_KEY", "k123")
     monkeypatch.delenv("MISSING_KEY", raising=False)
+    monkeypatch.setattr(
+        "momoi.runtime.acp.mcp_bridge.shutil.which",
+        lambda cmd: "/usr/local/bin/uvx" if cmd == "uvx" else None,
+    )
     servers = {
         "ha": {
             "url": "https://ha.local/mcp",
@@ -613,6 +617,10 @@ def test_mcp_bridge_translation_and_missing_env_skip(monkeypatch):
             "args": ["mcp-weibo", "--token", "${API_KEY}"],
             "env": {"WEIBO_TOKEN": "${API_KEY}"},
             "description": "Weibo",
+        },
+        "missing_bin": {
+            "command": "nonexistent_mcp_binary_xyz",
+            "description": "missing binary",
         },
         "disabled_one": {"command": "echo", "disabled": True, "description": "off"},
         "broken_env": {"url": "https://x.local/${MISSING_KEY}", "description": "bad"},
@@ -628,7 +636,7 @@ def test_mcp_bridge_translation_and_missing_env_skip(monkeypatch):
     }
     assert by_name["weibo"] == {
         "name": "weibo",
-        "command": "uvx",
+        "command": "/usr/local/bin/uvx",
         "args": ["mcp-weibo", "--token", "k123"],
         "env": [{"name": "WEIBO_TOKEN", "value": "k123"}],
     }
