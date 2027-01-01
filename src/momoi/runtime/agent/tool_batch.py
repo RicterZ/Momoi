@@ -185,6 +185,9 @@ class ToolBatchExecutor:
         self.subagent_messaged: Callable[[str, str], dict[str, Any]] = (
             lambda task_id, message: {"ok": False, "error": "task_not_running"}
         )
+        self.subagent_progress: Callable[[dict[str, Any], bool], dict[str, Any] | None] = (
+            lambda task, detail: None
+        )
         self._known_subagent_tasks: set[str] = set()
 
     def _subagent_tool(self, call: ToolCall, request: "ToolBatchRequest") -> dict[str, Any]:
@@ -227,8 +230,19 @@ class ToolBatchExecutor:
                 task = self.store.subagent_task(task_id)
                 if task is None or task["channel"] != channel:
                     raise ValueError("task not found in this channel")
-                return {"ok": True, **subagent_view(task, detail=True)}
-            return {"ok": True, "tasks": [subagent_view(task) for task in self.store.subagent_tasks(channel)]}
+                view = subagent_view(task, detail=True)
+                progress = self.subagent_progress(task, True)
+                if progress:
+                    view["progress"] = progress
+                return {"ok": True, **view}
+            items = []
+            for task in self.store.subagent_tasks(channel):
+                view = subagent_view(task)
+                progress = self.subagent_progress(task, False)
+                if progress:
+                    view["progress"] = progress
+                items.append(view)
+            return {"ok": True, "tasks": items}
         except (ValueError, KeyError, TypeError) as error:
             return {"ok": False, "error": "invalid_subagent_arguments", "message": str(error)}
 

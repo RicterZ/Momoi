@@ -136,7 +136,84 @@ def _extract_tool_update_preview(update: dict[str, Any]) -> str:
     return safe_preview("\n".join(parts), 800)
 
 
+def _compact_tool_input_preview(raw_input: Any) -> str:
+    if isinstance(raw_input, dict):
+        for key in ("command", "query", "path", "url", "description", "title"):
+            val = raw_input.get(key)
+            if isinstance(val, str) and val.strip():
+                return safe_preview(" ".join(val.split()), 160)
+        return safe_preview(json.dumps(compact_log_value(raw_input, string_limit=120, item_limit=6), ensure_ascii=False), 160)
+    if isinstance(raw_input, str) and raw_input.strip():
+        return safe_preview(" ".join(raw_input.split()), 160)
+    return ""
+
+
 class SubagentWorkflow:
+    def subagent_progress_snapshot(self, task: dict[str, Any], detail: bool = False) -> dict[str, Any] | None:
+        """Return live in-flight progress for running tasks, or journal step summary for finished tasks."""
+        task_id = str(task.get("id") or "")
+        live = getattr(self, "_subagent_live_progress", {}).get(task_id)
+        if live is not None:
+            now = monotonic()
+            snapshot: dict[str, Any] = {
+                "elapsed_seconds": round(max(0.0, now - live["started_at"]), 1),
+                "idle_seconds": round(max(0.0, now - live["last_activity_at"]), 1),
+            }
+            active = [
+                {
+                    "tool": item["tool"],
+                    **({"input": item["input"]} if item["input"] else {}),
+                    "elapsed_seconds": round(max(0.0, now - item["started_at"]), 1),
+                }
+                for item in live["active_tools"].values()
+            ]
+            if active:
+                snapshot["current_tools"] = active
+            if live["recent_steps"]:
+                snapshot["recent_steps"] = list(live["recent_steps"])
+            if live["latest_note"]:
+                snapshot["latest_note"] = live["latest_note"]
+            if live["usage"]:
+                snapshot["context_tokens"] = dict(live["usage"])
+            return snapshot
+        if not detail:
+            return None
+        turn_id = task.get("turn_id")
+        if not isinstance(turn_id, str) or not turn_id:
+            return None
+        steps = self._subagent_journal_steps(turn_id)
+        return {"recent_steps": steps} if steps else None
+
+    def _subagent_journal_steps(self, turn_id: str, *, limit: int = 8) -> list[dict[str, Any]]:
+        rows = self.store._db.execute(
+            "SELECT item_type, payload_json FROM turn_journal WHERE turn_id=? AND item_type IN ('tool_call', 'tool_result') ORDER BY sequence",
+            (turn_id,),
+        ).fetchall()
+        by_id: dict[str, dict[str, Any]] = {}
+        ordered: list[dict[str, Any]] = []
+        for row in rows:
+            try:
+                payload = json.loads(row["payload_json"] or "{}")
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(payload, dict):
+                continue
+            call_id = str(payload.get("tool_call_id") or "")
+            if row["item_type"] == "tool_call":
+                step: dict[str, Any] = {"tool": str(payload.get("name") or "acp_tool")}
+                inp = _compact_tool_input_preview(payload.get("arguments"))
+                if inp:
+                    step["input"] = inp
+                if call_id:
+                    by_id[call_id] = step
+                ordered.append(step)
+            elif row["item_type"] == "tool_result" and call_id in by_id:
+                step = by_id[call_id]
+                step["ok"] = bool(payload.get("ok"))
+                res = payload.get("result")
+                if isinstance(res, str) and res.strip():
+                    step["result"] = safe_preview(" ".join(res.split()), 160)
+        return ordered[-limit:]
     def notify_subagents_changed(self) -> None:
         self._subagent_changed.set()
 
@@ -326,6 +403,15 @@ class SubagentWorkflow:
         session_id: str | None = None
         finished: dict[str, Any] | None = None
         latest_usage: dict[str, Any] = {}
+        live_progress: dict[str, Any] = {
+            "started_at": monotonic(),
+            "last_activity_at": monotonic(),
+            "active_tools": {},
+            "recent_steps": deque(maxlen=8),
+            "latest_note": "",
+            "usage": {},
+        }
+        self._subagent_live_progress[task_id] = live_progress
         log_event(logger, logging.INFO, "subagent_started", task_id=task_id, turn_id=turn_id,
                   title=task["title"], workdir=str(workdir),
                   mcp_servers=sorted(mcp_configs), mcp_count=len(mcp_configs))
@@ -362,19 +448,31 @@ class SubagentWorkflow:
                     if not isinstance(update, dict):
                         return
                     kind = str(update.get("sessionUpdate") or "")
+                    live_progress["last_activity_at"] = monotonic()
                     if kind == "agent_message_chunk":
                         content = update.get("content")
                         if isinstance(content, dict) and isinstance(content.get("text"), str):
                             chunks.append(content["text"])
+                            joined = " ".join("".join(chunks).split())
+                            if joined:
+                                live_progress["latest_note"] = joined[-240:]
                     elif kind == "agent_thought_chunk":
                         content = update.get("content")
                         if isinstance(content, dict) and isinstance(content.get("text"), str):
                             log_event(logger, TRACE, "acp_thought_chunk", task_id=task_id,
                                       text=safe_preview(content["text"], 300))
+                            snippet = " ".join(content["text"].split())
+                            if snippet:
+                                live_progress["latest_note"] = snippet[-240:]
                     elif kind == "tool_call":
                         call_id = str(update.get("toolCallId") or "")
                         title = str(update.get("title") or "acp_tool")
                         raw_input = compact_log_value(update.get("rawInput"), string_limit=600, item_limit=20)
+                        live_progress["active_tools"][call_id or f"anon-{len(live_progress['active_tools'])}"] = {
+                            "tool": title,
+                            "input": _compact_tool_input_preview(update.get("rawInput")),
+                            "started_at": monotonic(),
+                        }
                         log_event(logger, logging.DEBUG, "acp_tool_call", task_id=task_id,
                                   turn_id=turn_id, tool_call_id=call_id, tool_name=title)
                         self.store.append_turn_journal(
@@ -389,6 +487,16 @@ class SubagentWorkflow:
                         if status in {"completed", "failed"}:
                             call_id = str(update.get("toolCallId") or "")
                             preview = _extract_tool_update_preview(update)
+                            active = live_progress["active_tools"].pop(call_id, None)
+                            step_entry: dict[str, Any] = {
+                                "tool": active["tool"] if active else str(update.get("title") or "acp_tool"),
+                                "ok": status == "completed",
+                            }
+                            if active and active["input"]:
+                                step_entry["input"] = active["input"]
+                            if preview:
+                                step_entry["result"] = safe_preview(" ".join(preview.split()), 160)
+                            live_progress["recent_steps"].append(step_entry)
                             log_event(logger, logging.DEBUG, "acp_tool_call_update", task_id=task_id,
                                       turn_id=turn_id, tool_call_id=call_id, status=status)
                             self.store.append_turn_journal(
@@ -408,8 +516,10 @@ class SubagentWorkflow:
                         size = update.get("size")
                         if isinstance(used, int):
                             latest_usage["used"] = used
+                            live_progress["usage"]["used"] = used
                         if isinstance(size, int):
                             latest_usage["size"] = size
+                            live_progress["usage"]["size"] = size
                         log_event(logger, logging.DEBUG, "acp_usage_update", task_id=task_id,
                                   turn_id=turn_id, used=used, size=size)
 
@@ -581,6 +691,7 @@ class SubagentWorkflow:
             self._subagent_inbox_signals.pop(task_id, None)
             self._subagent_in_flight_sessions.pop(task_id, None)
             self._subagent_steered.discard(task_id)
+            self._subagent_live_progress.pop(task_id, None)
 
         unread = [item["message"] for item in inbox]
         current = self.store.subagent_task(task_id)

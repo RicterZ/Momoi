@@ -17,7 +17,11 @@ CREATE_SUBAGENT = {
 }
 SUBAGENT_STATUS = {
     "name": "subagent_status",
-    "description": "查询 Worker 任务的状态、排队位置、阶段汇报和结果。省略 task_id 时列出当前渠道最近的任务。",
+    "description": (
+        "查询 Worker 任务的状态、排队位置、实时执行进展（当前正在跑的工具、已运行/静默耗时、最近步骤与思考摘要）和结果。"
+        "当用户询问后台任务跑到哪一步、是否卡住、或刚完成的任务具体做了什么时，先调用本工具查看再回答。"
+        "省略 task_id 时列出当前渠道最近的任务（含运行中任务的实时进展）。"
+    ),
     "input_schema": {"type": "object", "properties": {
         "task_id": {"type": "string", "minLength": 1},
     }, "additionalProperties": False},

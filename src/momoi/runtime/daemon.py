@@ -285,9 +285,11 @@ class MomoiDaemon(
         self._subagent_inbox_signals: dict[str, asyncio.Event] = {}
         self._subagent_in_flight_sessions: dict[str, str] = {}
         self._subagent_steered: set[str] = set()
+        self._subagent_live_progress: dict[str, dict[str, Any]] = {}
         self.tool_batch.subagent_changed = self.notify_subagents_changed
         self.tool_batch.subagent_cancelled = self.cancel_running_subagent
         self.tool_batch.subagent_messaged = self.steer_running_subagent
+        self.tool_batch.subagent_progress = self.subagent_progress_snapshot
         self.webhooks = (
             WebhookService(
                 config.webhooks,

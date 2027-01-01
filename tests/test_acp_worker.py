@@ -129,6 +129,32 @@ MOCK_ACP_SERVER = textwrap.dedent(
                 sys.exit(1)
 
             if "MODE:HANG" in text and sess["turns"] == 1:
+                send({
+                    "jsonrpc": "2.0",
+                    "method": "session/update",
+                    "params": {
+                        "sessionId": sid,
+                        "update": {
+                            "sessionUpdate": "agent_thought_chunk",
+                            "content": {"type": "text", "text": "Downloading video stream now"},
+                        },
+                    },
+                })
+                send({
+                    "jsonrpc": "2.0",
+                    "method": "session/update",
+                    "params": {
+                        "sessionId": sid,
+                        "update": {
+                            "sessionUpdate": "tool_call",
+                            "toolCallId": "tc-hang",
+                            "title": "bash",
+                            "kind": "other",
+                            "status": "in_progress",
+                            "rawInput": {"command": "ffmpeg -i input.mp4 out.gif"},
+                        },
+                    },
+                })
                 # Wait for cancel notification or exit.
                 for follow in sys.stdin:
                     follow = follow.strip()
@@ -739,6 +765,8 @@ def test_dsh_mcp_overlay_generation_and_planner_stays_clean(tmp_path, monkeypatc
 
 
 def test_acp_in_flight_steer_cancels_and_resumes_same_session(tmp_path):
+    from momoi.models import ToolCall
+
     script = _write_mock_server(tmp_path)
     cancel_log = tmp_path / "steer_cancels.log"
 
@@ -748,17 +776,34 @@ def test_acp_in_flight_steer_cancels_and_resumes_same_session(tmp_path):
         channel = next(iter(daemon.channels))
         task = daemon.store.create_subagent_task("turn-1", channel, "运行中插话", "MODE:HANG")
         claimed = daemon.store.claim_subagent_task()
+        req = type("R", (), {
+            "turn_id": "turn-status",
+            "delivery_channel": type("C", (), {"name": channel})(),
+        })()
         try:
             run_task = asyncio.create_task(daemon._run_subagent_task(claimed))
             daemon._running_subagent = (task["id"], run_task)
-            # Wait until session/prompt is in flight.
+            # Wait until the in-flight tool_call update arrives.
             for _ in range(100):
-                if task["id"] in daemon._subagent_in_flight_sessions:
+                live = daemon.subagent_progress_snapshot(task, detail=True)
+                if live and live.get("current_tools"):
                     break
                 await asyncio.sleep(0.02)
-            assert task["id"] in daemon._subagent_in_flight_sessions
-            sid_before = daemon._subagent_in_flight_sessions[task["id"]]
 
+            # Query subagent_status (both detail and list) while running.
+            status_detail = daemon.tool_batch._subagent_tool(
+                ToolCall("st-1", "subagent_status", {"task_id": task["id"]}), req,
+            )
+            assert status_detail["ok"] and status_detail["progress"]["current_tools"][0]["tool"] == "bash"
+            assert "ffmpeg" in status_detail["progress"]["current_tools"][0]["input"]
+            assert "Downloading video stream" in status_detail["progress"]["latest_note"]
+
+            status_list = daemon.tool_batch._subagent_tool(
+                ToolCall("st-2", "subagent_status", {}), req,
+            )
+            assert status_list["ok"] and status_list["tasks"][0]["progress"]["current_tools"][0]["tool"] == "bash"
+
+            sid_before = daemon._subagent_in_flight_sessions[task["id"]]
             res = daemon.steer_running_subagent(task["id"], "改用新方向继续")
             assert res["ok"] and res["state"] == "steering"
 
@@ -770,6 +815,12 @@ def test_acp_in_flight_steer_cancels_and_resumes_same_session(tmp_path):
             assert f"sid={sid_before}" in finished["summary"]
             assert "turn=2" in finished["summary"]
             assert cancel_log.exists() and sid_before in cancel_log.read_text(encoding="utf-8")
+
+            # After completion, subagent_status(task_id) still shows journal steps.
+            after_detail = daemon.tool_batch._subagent_tool(
+                ToolCall("st-3", "subagent_status", {"task_id": task["id"]}), req,
+            )
+            assert after_detail["ok"] and after_detail["progress"]["recent_steps"][0]["tool"] == "bash"
         finally:
             await daemon.acp_worker.close()
             daemon.store.close()
