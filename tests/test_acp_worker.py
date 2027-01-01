@@ -128,7 +128,7 @@ MOCK_ACP_SERVER = textwrap.dedent(
             if "MODE:CRASH" in text:
                 sys.exit(1)
 
-            if "MODE:HANG" in text:
+            if "MODE:HANG" in text and sess["turns"] == 1:
                 # Wait for cancel notification or exit.
                 for follow in sys.stdin:
                     follow = follow.strip()
@@ -736,6 +736,45 @@ def test_dsh_mcp_overlay_generation_and_planner_stays_clean(tmp_path, monkeypatc
         assert "mcp-install" not in system_text
     finally:
         daemon.store.close()
+
+
+def test_acp_in_flight_steer_cancels_and_resumes_same_session(tmp_path):
+    script = _write_mock_server(tmp_path)
+    cancel_log = tmp_path / "steer_cancels.log"
+
+    async def run():
+        daemon = _make_daemon(tmp_path, script, env={"MOCK_ACP_CANCEL_LOG": str(cancel_log)})
+        daemon._request_webhook_turn = AsyncMock(return_value=AgentReply([]))
+        channel = next(iter(daemon.channels))
+        task = daemon.store.create_subagent_task("turn-1", channel, "运行中插话", "MODE:HANG")
+        claimed = daemon.store.claim_subagent_task()
+        try:
+            run_task = asyncio.create_task(daemon._run_subagent_task(claimed))
+            daemon._running_subagent = (task["id"], run_task)
+            # Wait until session/prompt is in flight.
+            for _ in range(100):
+                if task["id"] in daemon._subagent_in_flight_sessions:
+                    break
+                await asyncio.sleep(0.02)
+            assert task["id"] in daemon._subagent_in_flight_sessions
+            sid_before = daemon._subagent_in_flight_sessions[task["id"]]
+
+            res = daemon.steer_running_subagent(task["id"], "改用新方向继续")
+            assert res["ok"] and res["state"] == "steering"
+
+            await asyncio.wait_for(run_task, 10)
+            await asyncio.gather(*daemon._subagent_wakeups)
+
+            finished = daemon.store.subagent_task(task["id"])
+            assert finished["status"] == "succeeded"
+            assert f"sid={sid_before}" in finished["summary"]
+            assert "turn=2" in finished["summary"]
+            assert cancel_log.exists() and sid_before in cancel_log.read_text(encoding="utf-8")
+        finally:
+            await daemon.acp_worker.close()
+            daemon.store.close()
+
+    asyncio.run(run())
 
 
 def test_dsh_skills_link_sync_and_planner_stays_skill_free(tmp_path):

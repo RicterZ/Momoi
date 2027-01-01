@@ -56,7 +56,8 @@ def build_planner_followup_prompt(messages: list[dict[str, str]]) -> str:
     ]
     return (
         "\n\n".join(blocks)
-        + "\n\n请根据派发者的补充继续完成原任务，结束后仍按 `momoi-result` JSON 块格式提交结果；"
+        + "\n\n以上是派发者发来的 steer 指令（补充要求、调整方向或回复阻塞提问）。"
+        "请基于已有上下文直接按新要求继续完成原任务，结束后仍按 `momoi-result` JSON 块格式提交结果；"
         "如果仍然缺少必需信息或操作，可再次返回 `status: \"blocked\"`。"
     )
 

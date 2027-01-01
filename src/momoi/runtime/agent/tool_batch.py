@@ -217,7 +217,7 @@ class ToolBatchExecutor:
                 self.subagent_cancelled(task["id"])
                 self.subagent_changed()
                 return {"ok": True, **subagent_view(task)}
-            if call.name == "subagent_message":
+            if call.name == "subagent_steer":
                 task = self.store.subagent_task(call.arguments["task_id"])
                 if task is None or task["channel"] != channel:
                     raise ValueError("task not found in this channel")

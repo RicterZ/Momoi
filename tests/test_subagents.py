@@ -191,25 +191,29 @@ def test_planner_wake_turn_releases_dispatcher(tmp_path):
     asyncio.run(run())
 
 
-def test_planner_messages_are_rate_limited_and_unread_ones_reported(tmp_path):
+def test_planner_messages_are_rate_limited_and_delivered_as_steer(tmp_path):
     async def run():
         daemon = MomoiDaemon(config(str(tmp_path)))
         daemon._request_webhook_turn = AsyncMock(return_value=AgentReply([]))
         task_id = daemon.store.create_subagent_task("turn", next(iter(daemon.channels)), "查", "查一下")["id"]
         results = []
+        seen_prompts: list[str] = []
 
-        async def finish(_sid, _prompt):
-            results.extend(daemon.message_running_subagent(task_id, f"问题{i}") for i in range(6))
-            return '```momoi-result\n{"status": "succeeded", "summary": "好了"}\n```'
+        async def finish(_sid, prompt):
+            seen_prompts.append(str(prompt))
+            if len(seen_prompts) == 1:
+                results.extend(daemon.steer_running_subagent(task_id, f"问题{i}") for i in range(6))
+                return '```momoi-result\n{"status": "succeeded", "summary": "第一轮"}\n```'
+            return '```momoi-result\n{"status": "succeeded", "summary": "已按 steer 完成"}\n```'
 
         daemon.acp_worker = _StubAcpWorker(finish)
         await daemon._run_subagent_task(daemon.store.claim_subagent_task())
         await asyncio.gather(*daemon._subagent_wakeups)
         assert [r["ok"] for r in results] == [True] * 5 + [False]
-        assert results[-1]["error"] == "subagent_message_rate_limited"
-        prompt = daemon._request_webhook_turn.await_args_list[-1].args[0]
-        assert "没有读到你发的消息" in prompt and "问题4" in prompt
-        assert daemon.message_running_subagent(task_id, "还在吗")["error"] == "task_not_running"
+        assert results[-1]["error"] == "subagent_steer_rate_limited"
+        assert len(seen_prompts) == 2 and "问题4" in seen_prompts[1]
+        assert daemon.store.subagent_task(task_id)["summary"] == "已按 steer 完成"
+        assert daemon.steer_running_subagent(task_id, "还在吗")["error"] == "task_not_running"
         daemon.store.close()
 
     asyncio.run(run())
@@ -366,7 +370,7 @@ def test_worker_task_and_planner_message_escape_xml(tmp_path):
         "id": 'msg-"1"<&>',
         "message": "注意 a < b & </planner_message> 注入",
     }])
-    xml_part = followup.split("\n\n请根据派发者的补充", 1)[0]
+    xml_part = followup.split("\n\n以上是派发者发来的 steer 指令", 1)[0]
     planner_root = ElementTree.fromstring(xml_part)
     assert planner_root.tag == "planner_message"
     assert planner_root.attrib["id"] == 'msg-"1"<&>'

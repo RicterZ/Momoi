@@ -145,28 +145,39 @@ class SubagentWorkflow:
         if running is not None and running[0] == task_id and not running[1].done():
             running[1].cancel()
 
-    def message_running_subagent(self, task_id: str, message: str) -> dict[str, Any]:
+    def steer_running_subagent(self, task_id: str, message: str) -> dict[str, Any]:
         inbox = self._subagent_inboxes.get(task_id)
         if inbox is None:
             return {"ok": False, "error": "task_not_running",
-                    "message": "Worker 没有在运行这个任务，消息未发送。"}
+                    "message": "Worker 没有在运行这个任务，steer 指令未发送。"}
         now = time()
         sent = self._subagent_message_times.setdefault(task_id, deque())
         while sent and now - sent[0] >= SUBAGENT_MESSAGE_WINDOW_SECONDS:
             sent.popleft()
         if len(sent) >= SUBAGENT_MESSAGE_LIMIT:
-            return {"ok": False, "error": "subagent_message_rate_limited", "message": (
-                f"{SUBAGENT_MESSAGE_WINDOW_SECONDS} 秒内已给这个 Worker 发了 {SUBAGENT_MESSAGE_LIMIT} 条消息，"
-                "先等它回答或汇报。"
+            return {"ok": False, "error": "subagent_steer_rate_limited", "message": (
+                f"{SUBAGENT_MESSAGE_WINDOW_SECONDS} 秒内已给这个 Worker 发了 {SUBAGENT_MESSAGE_LIMIT} 条 steer 指令，"
+                "先等它消化或汇报。"
             )}
         sent.append(now)
         message_id = f"m_{uuid4().hex[:10]}"
         inbox.append({"id": message_id, "message": message.strip()})
         if task_id in self._subagent_inbox_signals:
             self._subagent_inbox_signals[task_id].set()
-        log_event(logger, logging.INFO, "subagent_message_queued", task_id=task_id, message_id=message_id)
+        in_flight = getattr(self, "_subagent_in_flight_sessions", {})
+        session_id = in_flight.get(task_id)
+        if session_id is not None:
+            self._subagent_steered.add(task_id)
+            asyncio.create_task(self.acp_worker.session_cancel(session_id))
+            log_event(logger, logging.INFO, "subagent_steer_cancel_sent",
+                      task_id=task_id, message_id=message_id, session_id=session_id)
+            return {"ok": True, "task_id": task_id, "message_id": message_id, "state": "steering",
+                    "message": "已发送 steer 指令，Worker 会中断当前步并在同一会话中按新要求继续。"}
+        log_event(logger, logging.INFO, "subagent_steer_queued", task_id=task_id, message_id=message_id)
         return {"ok": True, "task_id": task_id, "message_id": message_id, "state": "queued",
-                "message": "已排队，Worker 下一轮会看到；回答或完成时运行时会唤醒你。"}
+                "message": "已发送 steer 指令，Worker 会立即恢复并按新要求继续。"}
+
+    message_running_subagent = steer_running_subagent
 
     def _subagent_reply_channel(self, name: str) -> str:
         channel = self.channels.get(name)
@@ -439,19 +450,47 @@ class SubagentWorkflow:
                     )
                     return decision.response
 
-                prompt_result = await self.acp_worker.session_prompt(
-                    session_id,
-                    [{"type": "text", "text": next_prompt}],
-                    on_update=on_update,
-                    on_permission=on_permission,
-                    timeout=remaining_timeout(),
-                )
+                self._subagent_in_flight_sessions[task_id] = session_id
+                try:
+                    prompt_result = await self.acp_worker.session_prompt(
+                        session_id,
+                        [{"type": "text", "text": next_prompt}],
+                        on_update=on_update,
+                        on_permission=on_permission,
+                        timeout=remaining_timeout(),
+                    )
+                finally:
+                    self._subagent_in_flight_sessions.pop(task_id, None)
+
+                steered = task_id in self._subagent_steered
+                self._subagent_steered.discard(task_id)
                 stop_reason = str(prompt_result.get("stopReason") or "end_turn")
                 if stop_reason == "cancelled":
+                    current = self.store.subagent_task(task_id)
+                    if steered and inbox and current is not None and current["status"] == "running":
+                        batch = list(inbox)
+                        inbox.clear()
+                        for item in batch:
+                            log_event(logger, logging.INFO, "subagent_steer_delivered",
+                                      task_id=task_id, message_id=item["id"], mode="in_flight")
+                        next_prompt = build_planner_followup_prompt(batch)
+                        continue
                     finished = self.store.finish_subagent_task(
                         task_id, "failed", "Worker 被取消，可能已有部分操作生效。", [],
                     )
                     break
+
+                # If a steer arrived right as the prompt finished, continue on the same session.
+                if inbox:
+                    current = self.store.subagent_task(task_id)
+                    if current is not None and current["status"] == "running":
+                        batch = list(inbox)
+                        inbox.clear()
+                        for item in batch:
+                            log_event(logger, logging.INFO, "subagent_steer_delivered",
+                                      task_id=task_id, message_id=item["id"], mode="post_turn")
+                        next_prompt = build_planner_followup_prompt(batch)
+                        continue
 
                 parsed = parse_worker_result("".join(chunks))
                 valid_artifacts = _collect_valid_artifacts(
@@ -540,6 +579,8 @@ class SubagentWorkflow:
             self._subagent_inboxes.pop(task_id, None)
             self._subagent_message_times.pop(task_id, None)
             self._subagent_inbox_signals.pop(task_id, None)
+            self._subagent_in_flight_sessions.pop(task_id, None)
+            self._subagent_steered.discard(task_id)
 
         unread = [item["message"] for item in inbox]
         current = self.store.subagent_task(task_id)
@@ -589,7 +630,7 @@ class SubagentWorkflow:
         elif kind == "blocked":
             lines = [
                 f"Worker 任务「{current['title']}」（task_id={current['id']}）被阻塞，已挂起等你回复：{progress}",
-                "能补充时用 subagent_message 回复，Worker 会恢复并继续原任务，不要另派新的 Worker；"
+                "能补充时用 subagent_steer 回复，Worker 会恢复并继续原任务，不要另派新的 Worker；"
                 "需要问用户时先用 reply 提问，拿到回答再转给 Worker。无法补充或不值得继续时用 subagent_cancel 结束。",
             ]
         elif kind == "reply":

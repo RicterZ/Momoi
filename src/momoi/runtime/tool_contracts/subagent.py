@@ -29,12 +29,13 @@ SUBAGENT_CANCEL = {
         "task_id": {"type": "string", "minLength": 1},
     }, "required": ["task_id"], "additionalProperties": False},
 }
-SUBAGENT_MESSAGE = {
-    "name": "subagent_message",
+SUBAGENT_STEER = {
+    "name": "subagent_steer",
     "description": (
-        "给运行中的 Worker 发一条消息：补充信息、调整要求或询问当前进展。"
-        "消息在 Worker 下一步之前插入，立即返回，不等待回答；Worker 回答时运行时会唤醒你。"
-        "Worker 看不到聊天记录，消息要写清楚，不要直接转述用户原话。要停止任务用 subagent_cancel。"
+        "向运行中或阻塞等待回复的 Worker 发送 steer 指令（补充信息、调整方向、纠偏或回复其阻塞提问）。"
+        "若 Worker 正在执行，会中断当前步并在同一会话中带着你的指令继续；若 Worker 处于阻塞态，会立即恢复执行。"
+        "用户在后台任务运行期间发来新话时，由你自行判断是否需要调用 steer 干预，无关闲聊不必打扰 Worker。"
+        "Worker 看不到聊天记录，指令要写清楚；要彻底终止任务用 subagent_cancel。"
     ),
     "input_schema": {"type": "object", "properties": {
         "task_id": {"type": "string", "minLength": 1},
@@ -44,5 +45,5 @@ SUBAGENT_MESSAGE = {
 ARTIFACT_KINDS = ("image", "file", "video", "audio")
 MAX_ARTIFACTS = 10
 
-PLANNER_SUBAGENT_TOOLS = [CREATE_SUBAGENT, SUBAGENT_STATUS, SUBAGENT_MESSAGE, SUBAGENT_CANCEL]
+PLANNER_SUBAGENT_TOOLS = [CREATE_SUBAGENT, SUBAGENT_STATUS, SUBAGENT_STEER, SUBAGENT_CANCEL]
 PLANNER_SUBAGENT_TOOL_NAMES = frozenset(spec["name"] for spec in PLANNER_SUBAGENT_TOOLS)
