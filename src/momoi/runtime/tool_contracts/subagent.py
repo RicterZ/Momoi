@@ -13,6 +13,16 @@ CREATE_SUBAGENT = {
                   "description": "任务短标题，用于状态查询和轨迹展示。"},
         "task": {"type": "string", "minLength": 1, "maxLength": 6000,
                  "description": "交给 Worker 的完整任务说明。"},
+        "mcp_servers": {
+            "type": "array",
+            "items": {"type": "string", "minLength": 1},
+            "maxItems": 20,
+            "description": (
+                "本次任务需要挂载给 Worker 的 MCP 服务名列表（见系统提示中的可用 MCP 服务目录）。"
+                "按需选择以大幅缩短启动耗时并节省上下文：纯命令/脚本/文件/HTTP/联网搜索任务传 []；"
+                "只需特定外部服务时只列对应服务名；不确定时可省略（默认挂载全部）。"
+            ),
+        },
     }, "required": ["title", "task"], "additionalProperties": False},
 }
 SUBAGENT_STATUS = {

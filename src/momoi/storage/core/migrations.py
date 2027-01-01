@@ -737,6 +737,11 @@ def _add_subagent_artifacts(database):
         database.execute("ALTER TABLE subagent_tasks ADD COLUMN artifacts_json TEXT NOT NULL DEFAULT '[]'")
 
 
+def _add_subagent_mcp_servers(database):
+    if "mcp_servers_json" not in _columns(database, "subagent_tasks"):
+        database.execute("ALTER TABLE subagent_tasks ADD COLUMN mcp_servers_json TEXT")
+
+
 def _add_memory_metadata(database):
     if "meta_json" not in _columns(database, "memories"):
         database.execute("ALTER TABLE memories ADD COLUMN meta_json TEXT NOT NULL DEFAULT '{}'")
@@ -1047,6 +1052,7 @@ MIGRATIONS: tuple[Migration, ...] = (
     _unify_episode_summaries,
     _add_subagent_artifacts,
     _add_episode_memory_maintenance,
+    _add_subagent_mcp_servers,
 )
 SCHEMA_VERSION = len(MIGRATIONS)
 

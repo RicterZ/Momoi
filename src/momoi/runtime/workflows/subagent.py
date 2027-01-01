@@ -288,6 +288,9 @@ class SubagentWorkflow:
         self._subagent_inboxes[task_id] = inbox
         inbox_signal = self._subagent_inbox_signals[task_id] = asyncio.Event()
         mcp_configs = self._configured_mcp_servers()
+        requested_mcps = task.get("mcp_servers")
+        if requested_mcps is not None:
+            mcp_configs = {name: mcp_configs[name] for name in requested_mcps if name in mcp_configs}
         ro_tools = read_only_mcp_tools(mcp_configs)
         skills_dir = (self.config.workspace / "skills") if self.config.workspace else None
         worker_cfg = self.config.worker
@@ -298,7 +301,8 @@ class SubagentWorkflow:
         finished: dict[str, Any] | None = None
         latest_usage: dict[str, Any] = {}
         log_event(logger, logging.INFO, "subagent_started", task_id=task_id, turn_id=turn_id,
-                  title=task["title"], workdir=str(workdir))
+                  title=task["title"], workdir=str(workdir),
+                  mcp_servers=sorted(mcp_configs), mcp_count=len(mcp_configs))
 
         def remaining_timeout() -> float | None:
             if deadline is None:
@@ -393,6 +397,8 @@ class SubagentWorkflow:
                         read_only_tools=ro_tools,
                     )
                     tool_call = params.get("toolCall") if isinstance(params.get("toolCall"), dict) else {}
+                    tool_name = tool_call.get("title") or tool_call.get("toolCallId") or None
+                    raw_preview = compact_log_value(tool_call.get("rawInput"), string_limit=200, item_limit=10)
                     log_event(
                         logger,
                         logging.INFO if not decision.allowed else logging.DEBUG,
@@ -401,8 +407,9 @@ class SubagentWorkflow:
                         turn_id=turn_id,
                         allowed=decision.allowed,
                         reason=decision.reason,
-                        tool_name=tool_call.get("title"),
+                        tool_name=tool_name,
                         tool_kind=tool_call.get("kind"),
+                        raw_input=raw_preview or None,
                     )
                     self.store.append_turn_journal(
                         turn_id,

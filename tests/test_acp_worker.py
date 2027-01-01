@@ -686,3 +686,62 @@ def test_worker_config_parsing_and_validation(tmp_path):
     bad = {**base, "worker": {"permission_policy": "invalid"}}
     with pytest.raises(ConfigError):
         parse_config(bad, tmp_path / "config.json", providers=config(str(tmp_path)).providers)
+
+
+def test_per_task_mcp_servers_scoping_and_validation(tmp_path):
+    from momoi.models import ToolCall
+
+    script = _write_mock_server(tmp_path)
+    mcp_servers = {
+        "ha": {"url": "https://ha.test/mcp", "description": "HomeAssistant 智能家居"},
+        "bgmi": {"url": "https://bgmi.test/mcp", "description": "番剧订阅"},
+    }
+
+    async def run():
+        daemon = _make_daemon(tmp_path, script, mcp_servers=mcp_servers)
+        daemon._request_webhook_turn = AsyncMock(return_value=AgentReply([]))
+        channel = next(iter(daemon.channels))
+        try:
+            # Planner system prompt exposes compact MCP catalog.
+            system_text = "\n".join(b["text"] for b in daemon._system(planner=True))
+            assert "ha: HomeAssistant 智能家居" in system_text
+            assert "bgmi: 番剧订阅" in system_text
+
+            # Unknown mcp_servers rejected with available list.
+            req = type("R", (), {
+                "turn_id": "t-validate",
+                "delivery_channel": type("C", (), {"name": channel})(),
+            })()
+            bad = daemon.tool_batch._subagent_tool(
+                ToolCall("c1", "create_subagent", {"title": "坏", "task": "测试", "mcp_servers": ["nope"]}),
+                req,
+            )
+            assert not bad["ok"] and bad["error"] == "unknown_mcp_servers"
+            assert bad["available"] == ["bgmi", "ha"]
+
+            # Explicit [] mounts 0 MCP servers.
+            t0 = daemon.store.create_subagent_task("turn-0", channel, "零MCP", "纯脚本任务", mcp_servers=[])
+            await daemon._run_subagent_task(daemon.store.claim_subagent_task())
+            await asyncio.gather(*daemon._subagent_wakeups)
+            r0 = daemon.store.subagent_task(t0["id"])
+            assert r0["status"] == "succeeded" and "mcps= " in r0["summary"]
+
+            # Explicit ["ha"] mounts only ha.
+            t1 = daemon.store.create_subagent_task("turn-1", channel, "单MCP", "查HA", mcp_servers=["ha"])
+            await daemon._run_subagent_task(daemon.store.claim_subagent_task())
+            await asyncio.gather(*daemon._subagent_wakeups)
+            r1 = daemon.store.subagent_task(t1["id"])
+            assert r1["status"] == "succeeded" and "mcps=ha " in r1["summary"]
+
+            # Omitted (None) mounts all configured MCPs.
+            t2 = daemon.store.create_subagent_task("turn-2", channel, "全MCP", "默认")
+            await daemon._run_subagent_task(daemon.store.claim_subagent_task())
+            await asyncio.gather(*daemon._subagent_wakeups)
+            r2 = daemon.store.subagent_task(t2["id"])
+            assert r2["status"] == "succeeded" and "ha" in r2["summary"] and "bgmi" in r2["summary"]
+        finally:
+            await daemon.acp_worker.close()
+            daemon.store.close()
+
+    asyncio.run(run())
+

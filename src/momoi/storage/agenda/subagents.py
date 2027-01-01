@@ -14,6 +14,7 @@ CREATE TABLE IF NOT EXISTS subagent_tasks (
   'queued', 'running', 'succeeded', 'failed', 'blocked', 'cancelled')),
  turn_id TEXT, reports_json TEXT NOT NULL DEFAULT '[]',
  summary TEXT, output_refs_json TEXT NOT NULL DEFAULT '[]', artifacts_json TEXT NOT NULL DEFAULT '[]',
+ mcp_servers_json TEXT,
  created_at REAL NOT NULL, started_at REAL, finished_at REAL, updated_at REAL NOT NULL,
  notified_at REAL,
  UNIQUE(source_turn_id, title)
@@ -37,6 +38,8 @@ class SubagentRepository:
         task["reports"] = json.loads(task.pop("reports_json") or "[]")
         task["output_refs"] = json.loads(task.pop("output_refs_json") or "[]")
         task["artifacts"] = json.loads(task.pop("artifacts_json", None) or "[]")
+        raw_mcps = task.pop("mcp_servers_json", None)
+        task["mcp_servers"] = json.loads(raw_mcps) if raw_mcps is not None else None
         if task["status"] == "queued":
             task["queue_position"] = self._queue_position(task)
         return task
@@ -49,12 +52,26 @@ class SubagentRepository:
         ).fetchone()
         return int(row[0])
 
-    def create_subagent_task(self, source_turn_id: str, channel: str, title: str, task: str) -> dict[str, Any]:
+    def create_subagent_task(
+        self,
+        source_turn_id: str,
+        channel: str,
+        title: str,
+        task: str,
+        *,
+        mcp_servers: list[str] | None = None,
+    ) -> dict[str, Any]:
         title, task = title.strip(), task.strip()
         if not title or len(title) > 80:
             raise ValueError("title must contain 1 to 80 characters")
         if not task or len(task) > 6000:
             raise ValueError("task must contain 1 to 6000 characters")
+        if mcp_servers is not None:
+            if not isinstance(mcp_servers, list) or len(mcp_servers) > 20 or any(
+                not isinstance(name, str) or not name.strip() for name in mcp_servers
+            ):
+                raise ValueError("mcp_servers must be a list of at most 20 non-empty server names")
+            mcp_servers = list(dict.fromkeys(name.strip() for name in mcp_servers))
         existing = self._db.execute(
             "SELECT id, task FROM subagent_tasks WHERE source_turn_id=? AND title=?",
             (source_turn_id, title),
@@ -65,12 +82,13 @@ class SubagentRepository:
             return self.subagent_task(existing["id"])
         task_id = uuid.uuid4().hex[:12]
         now = time.time()
+        mcp_json = json.dumps(mcp_servers, ensure_ascii=False) if mcp_servers is not None else None
         with transaction(self._db):
             self._db.execute(
                 """INSERT INTO subagent_tasks
-                   (id, source_turn_id, channel, title, task, status, created_at, updated_at)
-                   VALUES (?, ?, ?, ?, ?, 'queued', ?, ?)""",
-                (task_id, source_turn_id, channel, title, task, now, now),
+                   (id, source_turn_id, channel, title, task, status, mcp_servers_json, created_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?, 'queued', ?, ?, ?)""",
+                (task_id, source_turn_id, channel, title, task, mcp_json, now, now),
             )
         return self.subagent_task(task_id)
 

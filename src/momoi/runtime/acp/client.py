@@ -314,7 +314,7 @@ class AcpClient:
                     break
                 line = raw_line.decode("utf-8", errors="replace").rstrip()
                 if line:
-                    log_event(logger, logging.DEBUG, "acp_stderr", line=line[:500])
+                    log_event(logger, TRACE, "acp_stderr", line=line[:500])
         except asyncio.CancelledError:
             raise
         except Exception:

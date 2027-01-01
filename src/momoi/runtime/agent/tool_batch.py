@@ -203,8 +203,23 @@ class ToolBatchExecutor:
                                 "中断的任务可能已有部分操作生效：先根据状态和汇报判断，需要时派发核实或续做的任务，"
                                 "不要盲目重做。再次调用 create_subagent 会正常派发。"
                             )}
+                requested_mcps = call.arguments.get("mcp_servers")
+                if requested_mcps is not None:
+                    configured = getattr(self.tool_surface.mcp, "configs", None) or {}
+                    cleaned = list(dict.fromkeys(str(name).strip() for name in requested_mcps))
+                    unknown = [name for name in cleaned if name not in configured]
+                    if unknown:
+                        return {
+                            "ok": False,
+                            "error": "unknown_mcp_servers",
+                            "unknown": unknown,
+                            "available": sorted(configured),
+                            "message": "mcp_servers 包含未配置的服务名，请从 available 中选择或传 []。",
+                        }
+                    requested_mcps = cleaned
                 task = self.store.create_subagent_task(
                     request.turn_id, channel, call.arguments["title"], call.arguments["task"],
+                    mcp_servers=requested_mcps,
                 )
                 self._known_subagent_tasks.add(task["id"])
                 self.subagent_changed()

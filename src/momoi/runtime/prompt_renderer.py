@@ -117,7 +117,28 @@ class PromptRenderer:
         for text in (soul_prompt, self._contract()):
             if text:
                 blocks.append({"type": "text", "text": text})
+        if planner:
+            mcp_catalog = self._planner_mcp_catalog()
+            if mcp_catalog:
+                blocks.append({"type": "text", "text": mcp_catalog})
         return blocks
+
+    def _planner_mcp_catalog(self) -> str:
+        mcp = getattr(self, "mcp", None)
+        configs = getattr(mcp, "configs", None)
+        if not isinstance(configs, dict) or not configs:
+            return ""
+        lines = [
+            "可用 Worker MCP 服务（派发 create_subagent 时用 mcp_servers 按需挂载；"
+            "纯命令行/脚本/文件/普通网页任务传 []）："
+        ]
+        for name in sorted(configs):
+            cfg = configs[name]
+            if not isinstance(cfg, dict) or cfg.get("disabled", False):
+                continue
+            desc = " ".join(str(cfg.get("description") or "").split())
+            lines.append(f"- {name}: {desc}" if desc else f"- {name}")
+        return "\n".join(lines) if len(lines) > 1 else ""
 
     def _system_with_tool_policies(
         self, system: list[dict[str, Any]], tools: list[dict[str, Any]]
