@@ -133,16 +133,14 @@ def write_dsh_mcp_overlay(
         used_names.add(safe)
         mounted.append(name)
         entries.append({
-            "op": "append",
-            "entry": {
-                "id": f"momoi-mcp-{safe}",
-                "name": "@deepseek-ai/dsh-mcp-client",
-                "config": conf,
-            },
+            "id": f"momoi-mcp-{safe}",
+            "name": "@deepseek-ai/dsh-mcp-client",
+            "config": conf,
         })
 
     overlay_path.parent.mkdir(parents=True, exist_ok=True)
-    content = yaml.safe_dump(entries, sort_keys=False, allow_unicode=True)
+    patch_doc = [{"insert": entries}] if entries else []
+    content = yaml.safe_dump(patch_doc, sort_keys=False, allow_unicode=True)
     tmp_path = overlay_path.with_suffix(".yml.tmp")
     fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     try:

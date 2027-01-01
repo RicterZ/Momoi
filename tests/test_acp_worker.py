@@ -754,14 +754,15 @@ def test_dsh_mcp_overlay_generation_and_planner_stays_clean(tmp_path, monkeypatc
     assert mounted == ["homeassistant", "brave-search"]
     assert stat.S_IMODE(overlay.stat().st_mode) == 0o600
     docs = yaml.safe_load(overlay.read_text(encoding="utf-8"))
-    assert len(docs) == 2
-    assert docs[0]["op"] == "append"
-    assert docs[0]["entry"]["name"] == "@deepseek-ai/dsh-mcp-client"
-    assert docs[0]["entry"]["config"]["toolLoading"] == "on-demand"
-    assert docs[0]["entry"]["config"]["failOnStartupError"] is False
-    assert docs[0]["entry"]["config"]["transport"] == "streamable-http"
-    assert docs[1]["entry"]["config"]["transport"] == "stdio"
-    assert docs[1]["entry"]["config"]["command"] == "/usr/local/bin/npx"
+    assert len(docs) == 1 and "insert" in docs[0]
+    inserted = docs[0]["insert"]
+    assert len(inserted) == 2
+    assert inserted[0]["name"] == "@deepseek-ai/dsh-mcp-client"
+    assert inserted[0]["config"]["toolLoading"] == "on-demand"
+    assert inserted[0]["config"]["failOnStartupError"] is False
+    assert inserted[0]["config"]["transport"] == "streamable-http"
+    assert inserted[1]["config"]["transport"] == "stdio"
+    assert inserted[1]["config"]["command"] == "/usr/local/bin/npx"
 
     # Default dsh worker auto-attaches --patch <overlay>, and Planner system stays clean (no MCP/Skill catalog).
     daemon = MomoiDaemon(replace(config(str(tmp_path)), mcp_servers=mcp_servers))
