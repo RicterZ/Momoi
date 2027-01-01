@@ -403,6 +403,12 @@ class SubagentWorkflow:
         session_id: str | None = None
         finished: dict[str, Any] | None = None
         latest_usage: dict[str, Any] = {}
+        thinking_round = 0
+        acp_model_label = (
+            worker_cfg.model
+            or str((getattr(self.acp_worker, "agent_info", None) or {}).get("name") or "").strip()
+            or "deepseek-acp"
+        )
         live_progress: dict[str, Any] = {
             "started_at": monotonic(),
             "last_activity_at": monotonic(),
@@ -442,6 +448,58 @@ class SubagentWorkflow:
                     break
 
                 chunks: list[str] = []
+                round_state: dict[str, Any] = {
+                    "message_id": "",
+                    "started_at": monotonic(),
+                    "reasoning": [],
+                    "assistant": [],
+                    "tool_calls": [],
+                    "saw_tool_result": False,
+                }
+
+                def flush_thinking_round() -> None:
+                    nonlocal thinking_round
+                    if not (
+                        round_state["reasoning"]
+                        or round_state["assistant"]
+                        or round_state["tool_calls"]
+                    ):
+                        return
+                    thinking_round += 1
+                    duration_ms = int(max(0.0, (monotonic() - round_state["started_at"]) * 1000))
+                    tool_calls = list(round_state["tool_calls"])
+                    try:
+                        self.store.record_thinking_call(
+                            created_at=time(),
+                            turn_id=turn_id,
+                            call_id=f"acp-{task_id}-r{thinking_round}",
+                            stage="subagent",
+                            round=thinking_round,
+                            model=acp_model_label,
+                            tools=[str(tc["name"]) for tc in tool_calls],
+                            reasoning="".join(round_state["reasoning"]),
+                            assistant_text="".join(round_state["assistant"]),
+                            trace={"tool_calls": tool_calls, "duration_ms": duration_ms},
+                        )
+                    except Exception:
+                        log_event(logger, logging.WARNING, "acp_thinking_record_failed",
+                                  task_id=task_id, turn_id=turn_id, exc_info=True)
+                    round_state["message_id"] = ""
+                    round_state["started_at"] = monotonic()
+                    round_state["reasoning"].clear()
+                    round_state["assistant"].clear()
+                    round_state["tool_calls"].clear()
+                    round_state["saw_tool_result"] = False
+
+                def maybe_roll_round(message_id: str) -> None:
+                    if round_state["saw_tool_result"] or (
+                        message_id
+                        and round_state["message_id"]
+                        and message_id != round_state["message_id"]
+                    ):
+                        flush_thinking_round()
+                    if message_id and not round_state["message_id"]:
+                        round_state["message_id"] = message_id
 
                 def on_update(params: dict[str, Any]) -> None:
                     update = params.get("update")
@@ -452,6 +510,8 @@ class SubagentWorkflow:
                     if kind == "agent_message_chunk":
                         content = update.get("content")
                         if isinstance(content, dict) and isinstance(content.get("text"), str):
+                            maybe_roll_round(str(update.get("messageId") or ""))
+                            round_state["assistant"].append(content["text"])
                             chunks.append(content["text"])
                             joined = " ".join("".join(chunks).split())
                             if joined:
@@ -459,6 +519,8 @@ class SubagentWorkflow:
                     elif kind == "agent_thought_chunk":
                         content = update.get("content")
                         if isinstance(content, dict) and isinstance(content.get("text"), str):
+                            maybe_roll_round(str(update.get("messageId") or ""))
+                            round_state["reasoning"].append(content["text"])
                             log_event(logger, TRACE, "acp_thought_chunk", task_id=task_id,
                                       text=safe_preview(content["text"], 300))
                             snippet = " ".join(content["text"].split())
@@ -468,6 +530,13 @@ class SubagentWorkflow:
                         call_id = str(update.get("toolCallId") or "")
                         title = str(update.get("title") or "acp_tool")
                         raw_input = compact_log_value(update.get("rawInput"), string_limit=600, item_limit=20)
+                        if round_state["saw_tool_result"]:
+                            flush_thinking_round()
+                        round_state["tool_calls"].append({
+                            "id": call_id,
+                            "name": title,
+                            "arguments": raw_input if isinstance(raw_input, dict) else {"input": raw_input},
+                        })
                         live_progress["active_tools"][call_id or f"anon-{len(live_progress['active_tools'])}"] = {
                             "tool": title,
                             "input": _compact_tool_input_preview(update.get("rawInput")),
@@ -487,6 +556,7 @@ class SubagentWorkflow:
                         if status in {"completed", "failed"}:
                             call_id = str(update.get("toolCallId") or "")
                             preview = _extract_tool_update_preview(update)
+                            round_state["saw_tool_result"] = True
                             active = live_progress["active_tools"].pop(call_id, None)
                             step_entry: dict[str, Any] = {
                                 "tool": active["tool"] if active else str(update.get("title") or "acp_tool"),
@@ -570,6 +640,7 @@ class SubagentWorkflow:
                         timeout=remaining_timeout(),
                     )
                 finally:
+                    flush_thinking_round()
                     self._subagent_in_flight_sessions.pop(task_id, None)
 
                 steered = task_id in self._subagent_steered

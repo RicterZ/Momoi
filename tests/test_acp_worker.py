@@ -399,6 +399,17 @@ def test_acp_normal_completion_mcp_passthrough_artifacts_and_reuse(tmp_path, mon
             types = [row[0] for row in journal]
             assert "tool_call" in types and "tool_result" in types and "acp_usage" in types
 
+            # Dashboard trajectory receives Worker thinking calls linked to turn_id with enriched tool_results.
+            detail = daemon.store.dashboard_thinking_detail(r1["turn_id"])
+            assert detail["ok"] and detail["calls"]
+            worker_calls = [c for c in detail["calls"] if c.get("stage") == "subagent"]
+            assert worker_calls
+            assert any(
+                action.get("name") == "bash" and action.get("result")
+                for c in worker_calls
+                for action in (c.get("actions") or [])
+            )
+
             # Second task reuses the exact same ACP subprocess PID.
             t2 = daemon.store.create_subagent_task("turn-2", channel, "纯文本", "MODE:PLAIN")
             await daemon._run_subagent_task(daemon.store.claim_subagent_task())
