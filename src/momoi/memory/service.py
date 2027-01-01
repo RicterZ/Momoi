@@ -4,7 +4,7 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 
 from .retrieval.bm25 import bm25_scores
-from .retrieval.triggers import triggered_memories
+from .retrieval.triggers import gated_scoped_memories, triggered_memories
 from .metadata import MemoryFilters, TagCatalog, validate_scope
 from .writing.models import MemoryPlan, MemoryPlanner
 from .writing.service import MemoryWritingService
@@ -42,6 +42,10 @@ class Memory:
     def triggered(self, text: str | Sequence[str], *, limit: int = 6, token_budget: int = 1600, scope: str = ""):
         """Bounded literal triggers over active global recall or one scope's memories; no model call."""
         return triggered_memories(self.repository, text, limit=limit, token_budget=token_budget, scope=scope)
+
+    def gated_scoped(self, scope: str, text: str | Sequence[str], *, limit: int = 12, token_budget: int = 2400):
+        """Dual-layer gate for scoped memories: empty triggers stay always-in-scope; non-empty triggers gate on text."""
+        return gated_scoped_memories(self.repository, validate_scope(scope), text, limit=limit, token_budget=token_budget)
 
     def bm25_scoped(self, text: str, *, scope: str, kinds: Sequence[str]):
         """BM25 of a text against every live memory of one scope; IDF comes from that scope only."""

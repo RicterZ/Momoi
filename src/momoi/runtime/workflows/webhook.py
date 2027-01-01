@@ -1,7 +1,9 @@
 from dataclasses import replace
+import logging
 
 from ...channel import Channel
 from ...models import AgentReply, TurnDraft
+from ...observability.events import log_event
 from ..agent import TurnExecutionSpec
 from ..agent.replyer import reply_rhythm_hint
 from ..context.current_state import pack_current_turn_context
@@ -13,17 +15,30 @@ from ..turn_support import (
     live_prompt as _live_prompt,
 )
 
+logger = logging.getLogger("momoi.runtime.turns")
+
 
 class WebhookWorkflow:
     async def _complete_webhook_turn(
         self, prompt: str, turn_id: str, channel: Channel | None = None,
         *, parent_turn_id: str | None = None,
     ) -> AgentReply:
+        scoped_memories, gate_stats = self.store.gated_scoped_memory_context("webhook", prompt)
+        if gate_stats["total"]:
+            log_event(
+                logger,
+                logging.INFO,
+                "scoped_memory_gated",
+                stage="webhook",
+                turn_id=turn_id,
+                scope="webhook",
+                **gate_stats,
+            )
         return await self._complete_event_turn(
             "webhook", prompt, turn_id, channel, parent_turn_id=parent_turn_id,
             contract_prompt=(WEBHOOK_PROMPT_PATH, WEBHOOK_SYSTEM_PROMPT),
             task_section="current_webhook_task",
-            scoped_memories=self.store.scoped_memory_context("webhook"),
+            scoped_memories=scoped_memories,
         )
 
     async def _complete_subagent_report_turn(

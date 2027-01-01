@@ -8,7 +8,7 @@ import "./trajectory.css";
 import Chat from "./Chat.jsx";
 import RequestMetrics from "./RequestMetrics.jsx";
 import Loading from "./Loading.jsx";
-import MemoryMetadata, { MemoryTriggerTags } from "./MemoryMetadata.jsx";
+import MemoryMetadata, { isGatedScope, MemoryTriggerTags } from "./MemoryMetadata.jsx";
 import { filterMemories, groupMemories, memoryTagCounts, memoryTagLabel } from "./memoryInventory.js";
 import Tools from "./Tools.jsx";
 import EmotionContent from "./EmotionContent.jsx";
@@ -1360,7 +1360,7 @@ function MemoryInventory({ candidateMode = false, items, token, onMutated, activ
       await api(`/api/${item.resource}/${item.id}`, {
         method: "PATCH",
         token,
-        body: { content: draft, ...(candidateMode ? { revision: item.revision } : item.activation === "recall" ? { triggers: triggerDraft.split("\n").map(word => word.trim()).filter(Boolean) } : {}) },
+        body: { content: draft, ...(candidateMode ? { revision: item.revision } : (item.activation === "recall" || item.activation === "scoped") ? { triggers: triggerDraft.split("\n").map(word => word.trim()).filter(Boolean) } : {}) },
       });
       setEditingId(null);
       onMutated();
@@ -1527,6 +1527,11 @@ function MemoryInventory({ candidateMode = false, items, token, onMutated, activ
                           命中 {item.skip_reinforcements.count} 话题
                         </span>
                       )}
+                      {!candidateMode && item.activation === "scoped" && isGatedScope(item.meta?.scope || item.scope || "") && (
+                        <span className="status" title={item.meta?.triggers?.length ? "仅在事件/任务命中闸门词时注入" : "未设闸门词，每次进入该领域常驻注入"}>
+                          {item.meta?.triggers?.length ? "闸门词" : "域内常驻"}
+                        </span>
+                      )}
                       {!candidateMode && !!item.meta?.tags?.length && <>
                         <span className="memory-tag-divider" aria-hidden="true">//</span>
                         <div className="memory-chips" aria-label="主题标签">
@@ -1552,12 +1557,16 @@ function MemoryInventory({ candidateMode = false, items, token, onMutated, activ
                       return next;
                     })}>{item.content}</p>
                   )}
-                  {!candidateMode && item.activation === "recall" && editingId === item.identity && (
-                    <label className="memory-trigger-editor">触发词
+                  {!candidateMode && (item.activation === "recall" || item.activation === "scoped") && editingId === item.identity && (
+                    <label className="memory-trigger-editor">{item.activation === "scoped" && isGatedScope(item.meta?.scope || item.scope || "") ? "闸门词" : "触发词"}
                       <textarea className="edit-area" aria-label="记忆触发词" rows={3}
                         value={triggerDraft} onChange={event => setTriggerDraft(event.target.value)}
                         placeholder="每行一个词或正则，如 （$；留空可清除" />
-                      <small>最多 8 个，每个不超过 40 字；仅全局召回记忆参与自动触发。</small>
+                      <small>{item.activation === "scoped" && isGatedScope(item.meta?.scope || item.scope || "")
+                        ? "最多 8 个，每个不超过 40 字；留空表示该领域常驻，填写后仅在事件或任务文本命中时注入。"
+                        : item.activation === "scoped"
+                          ? "最多 8 个，每个不超过 40 字；当前领域不按输入文本做触发词闸门，触发词仅作保留。"
+                          : "最多 8 个，每个不超过 40 字；仅全局召回记忆参与自动触发。"}</small>
                     </label>
                   )}
                   {candidateMode && item.review_state && (

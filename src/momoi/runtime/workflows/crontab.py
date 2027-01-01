@@ -106,10 +106,29 @@ class GoalWorkflow:
         review_at = context_timestamp(goal["next_review_at"], self.store.timezone)
         shared = self.shared_turn_context(turn_id)
         recent_goals = self.recent_message_refs(shared, "goal", "G")
+        goal_scope = f"goal:{goal_id}"
+        goal_trigger_texts = [
+            str(goal.get(field) or "")
+            for field in ("title", "success_criteria", "next_action", "waiting_for", "latest_result")
+        ]
+        scoped_memories, gate_stats = self.store.gated_scoped_memory_context(
+            goal_scope, goal_trigger_texts,
+        )
+        if gate_stats["total"]:
+            log_event(
+                logger,
+                logging.INFO,
+                "scoped_memory_gated",
+                stage="goal",
+                turn_id=turn_id,
+                goal_id=goal_id,
+                scope=goal_scope,
+                **gate_stats,
+            )
         def build_input():
             return pack_current_turn_context(
                 self.store, "goal",
-                ("scoped_memories", self.store.scoped_memory_context(f"goal:{goal_id}")),
+                ("scoped_memories", scoped_memories),
                 (
                     "workflow_contract",
                     _live_prompt(GOAL_PROMPT_PATH, GOAL_SYSTEM_PROMPT),

@@ -39,6 +39,70 @@ def triggered_memories(repository, text, *, limit, token_budget, scope=""):
     return selected
 
 
+def gated_scoped_memories(repository, scope, text, *, limit=12, token_budget=2400):
+    """Dual-layer gate for scoped memories: empty triggers stay always-in-scope; non-empty triggers gate on text."""
+    texts = [text] if isinstance(text, str) else list(text)
+    if any(not isinstance(value, str) for value in texts):
+        raise ValueError("trigger input must contain only strings")
+    rows = repository.search_rows(activation="scoped", filters={"scope": scope})
+    total = len(rows)
+    if limit <= 0 or token_budget <= 0 or not rows:
+        return {
+            "rows": [],
+            "always": [],
+            "triggered": [],
+            "total": total,
+            "always_count": 0,
+            "triggered_count": 0,
+            "skipped_count": total,
+        }
+    active_texts = [value for value in texts if value.strip()]
+    always_candidates = []
+    matched_candidates = []
+    for row in rows:
+        triggers = [word for word in row["meta"].get("triggers", []) if word]
+        if not triggers:
+            always_candidates.append(row)
+        elif active_texts:
+            words = [word for word in triggers if any(matches_trigger(word, value) for value in active_texts)]
+            if words:
+                matched_candidates.append({**row, "matched_triggers": words})
+    always_candidates.sort(key=lambda row: (row["kind"], row["key"], row["id"]))
+    matched_candidates.sort(key=lambda row: (
+        max(len(normalize_trigger(word)) for word in row["matched_triggers"]),
+        row["importance"], row["updated_at"], row["id"],
+    ), reverse=True)
+    selected_always = []
+    selected_triggered = []
+    remaining_budget = token_budget
+    for row in always_candidates:
+        if len(selected_always) >= limit:
+            break
+        cost = 64 + estimate_tokens(str(row["content"]) + row["key"])
+        if cost > remaining_budget:
+            continue
+        selected_always.append(row)
+        remaining_budget -= cost
+    for row in matched_candidates:
+        if len(selected_always) + len(selected_triggered) >= limit:
+            break
+        cost = 64 + estimate_tokens(str(row["content"]) + row["key"] + " ".join(row["matched_triggers"]))
+        if cost > remaining_budget:
+            continue
+        selected_triggered.append(row)
+        remaining_budget -= cost
+    selected = [*selected_always, *selected_triggered]
+    return {
+        "rows": selected,
+        "always": selected_always,
+        "triggered": selected_triggered,
+        "total": total,
+        "always_count": len(selected_always),
+        "triggered_count": len(selected_triggered),
+        "skipped_count": total - len(selected),
+    }
+
+
 def matches_trigger(pattern, text):
     if pattern == "|":
         return "|" in text

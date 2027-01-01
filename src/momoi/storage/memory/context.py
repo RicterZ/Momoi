@@ -1,4 +1,5 @@
 """Momoi context rendering and reflection source adapter."""
+from collections.abc import Sequence
 import time
 
 from .presentation import REFLECTION_MEMORY_CAUTION, format_reflection_memory, format_memory
@@ -14,6 +15,24 @@ class MemoryContextStore:
 
     def scoped_memory_context(self, scope: str) -> str:
         return self._memory_context(self.memories.repository.rows("scoped", scope=scope))
+
+    def gated_scoped_memory_context(
+        self,
+        scope: str,
+        text: str | Sequence[str],
+        *,
+        limit: int = 12,
+        token_budget: int = 2400,
+    ) -> tuple[str, dict[str, int]]:
+        result = self.memories.gated_scoped(scope, text, limit=limit, token_budget=token_budget)
+        rendered = "\n".join(format_memory(dict(row)) for row in result["rows"])
+        stats = {
+            "total": int(result["total"]),
+            "always": int(result["always_count"]),
+            "triggered": int(result["triggered_count"]),
+            "skipped": int(result["skipped_count"]),
+        }
+        return rendered, stats
 
     def memory_catalog_context(self, *, scope: str = "") -> str:
         return memory_catalog_text(self.memories.repository, scope=scope)

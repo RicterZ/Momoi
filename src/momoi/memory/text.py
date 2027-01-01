@@ -227,4 +227,6 @@ def format_memory(row: Mapping[str, object]) -> str:
             content += f'<basis>{escape(meta["basis"])}</basis>'
         for pitfall in meta.get("pitfalls", []):
             content += f'<pitfall>{escape(pitfall)}</pitfall>'
+    for trigger in row.get("matched_triggers") or ():
+        content += f"<trigger>{escape(str(trigger))}</trigger>"
     return f"<memory {header}>{content}</memory>"
