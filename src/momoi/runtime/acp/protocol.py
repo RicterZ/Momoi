@@ -28,7 +28,6 @@ def build_worker_prompt(
     workdir: Path,
     now: str,
     unavailable_mcps: list[str] | tuple[str, ...] = (),
-    skills_dir: Path | None = None,
 ) -> str:
     instructions = files("momoi").joinpath("prompts/acp_worker.md").read_text(encoding="utf-8").strip()
     artifacts_dir = workdir / "artifacts"
@@ -38,8 +37,6 @@ def build_worker_prompt(
             "注意：以下 MCP 服务当前连接失败，本次任务暂不可用："
             + "、".join(unavailable_mcps)
         )
-    if skills_dir is not None and skills_dir.is_dir():
-        notes.append(f"工作区已有 Skill 目录可供查阅：{skills_dir.resolve()}")
     extra = ("\n\n" + "\n".join(notes)) if notes else ""
     task_block = (
         f"<task id={quoteattr(str(task['id']))} title={quoteattr(str(task['title']))} "

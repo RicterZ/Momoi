@@ -11,6 +11,7 @@ from typing import Any
 
 from ...mcp.config import expand_mcp_value
 from ...observability.events import log_event
+from ...skills import Skills
 
 logger = logging.getLogger("momoi.runtime.acp")
 
@@ -94,6 +95,46 @@ def extract_failed_mcp_server(error_message: str) -> str | None:
     """Extract the MCP server name from an ACP session/new connection error."""
     match = _MCP_CLIENT_ERROR_RE.search(error_message)
     return match.group(1) if match else None
+
+
+def sync_dsh_skills_link(dsh_home: Path, workspace: Path) -> Path:
+    """Expose Momoi's workspace skills directory to dsh's native skill loader ($DSH_HOME/skills).
+
+    - Ensures Momoi's workspace skills directory is initialized (including builtin skills).
+    - If $DSH_HOME/skills does not exist (or is a symlink), symlinks it to <workspace>/skills
+      so dashboard skill installs/uninstalls take effect immediately without duplication.
+    - If $DSH_HOME/skills is already a real directory, symlinks each missing skill subdirectory
+      into it without clobbering existing user-managed entries.
+    """
+    workspace_root = workspace.expanduser().resolve()
+    Skills(workspace_root).initialize()
+    skills_src = (workspace_root / "skills").resolve()
+    dsh_root = dsh_home.expanduser().resolve()
+    dsh_root.mkdir(parents=True, exist_ok=True)
+    target = dsh_root / "skills"
+
+    if target.is_symlink():
+        try:
+            if target.resolve() == skills_src:
+                return target
+        except OSError:
+            pass
+        target.unlink()
+        target.symlink_to(skills_src, target_is_directory=True)
+        return target
+
+    if not target.exists():
+        target.symlink_to(skills_src, target_is_directory=True)
+        return target
+
+    if target.is_dir():
+        for entry in sorted(skills_src.iterdir()):
+            if not entry.is_dir() or entry.name.startswith(".") or entry.is_symlink():
+                continue
+            link = target / entry.name
+            if not link.exists() and not link.is_symlink():
+                link.symlink_to(entry.resolve(), target_is_directory=True)
+    return target
 
 
 def read_only_mcp_tools(servers: dict[str, dict[str, Any]] | None) -> set[str]:

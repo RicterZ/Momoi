@@ -745,3 +745,42 @@ def test_per_task_mcp_servers_scoping_and_validation(tmp_path):
 
     asyncio.run(run())
 
+
+def test_dsh_skills_link_sync_and_planner_stays_skill_free(tmp_path):
+    from momoi.runtime.acp import sync_dsh_skills_link
+
+    workspace = tmp_path / "ws"
+    (workspace / "skills" / "my-skill").mkdir(parents=True)
+    (workspace / "skills" / "my-skill" / "SKILL.md").write_text(
+        "---\nname: my-skill\ndescription: Custom test skill.\n---\nBody\n",
+        encoding="utf-8",
+    )
+
+    # 1. Fresh DSH_HOME -> symlinks $DSH_HOME/skills directly to <workspace>/skills.
+    dsh_home = workspace / "dsh"
+    target = sync_dsh_skills_link(dsh_home, workspace)
+    assert target.is_symlink()
+    assert target.resolve() == (workspace / "skills").resolve()
+    assert (target / "my-skill" / "SKILL.md").is_file()
+    assert (target / "mcp-install" / "SKILL.md").is_file()
+
+    # 2. Pre-existing real $DSH_HOME/skills dir -> links individual skill subdirs without clobbering.
+    dsh_home2 = tmp_path / "dsh2"
+    (dsh_home2 / "skills" / "existing-skill").mkdir(parents=True)
+    (dsh_home2 / "skills" / "existing-skill" / "SKILL.md").write_text("keep", encoding="utf-8")
+    target2 = sync_dsh_skills_link(dsh_home2, workspace)
+    assert target2.is_dir() and not target2.is_symlink()
+    assert (target2 / "existing-skill" / "SKILL.md").read_text(encoding="utf-8") == "keep"
+    assert (target2 / "my-skill").is_symlink()
+    assert (target2 / "mcp-install").is_symlink()
+
+    # 3. Planner system prompt does not include skills.
+    daemon = MomoiDaemon(config(str(tmp_path)))
+    try:
+        system_text = "\n".join(b["text"] for b in daemon._system(planner=True))
+        assert "mcp-install" not in system_text
+        assert (Path(daemon.acp_worker.env["DSH_HOME"]) / "skills").is_symlink()
+    finally:
+        daemon.store.close()
+
+

@@ -292,7 +292,6 @@ class SubagentWorkflow:
         if requested_mcps is not None:
             mcp_configs = {name: mcp_configs[name] for name in requested_mcps if name in mcp_configs}
         ro_tools = read_only_mcp_tools(mcp_configs)
-        skills_dir = (self.config.workspace / "skills") if self.config.workspace else None
         worker_cfg = self.config.worker
         timeout_seconds = float(worker_cfg.timeout_seconds)
         deadline = (monotonic() + timeout_seconds) if timeout_seconds > 0 else None
@@ -322,7 +321,6 @@ class SubagentWorkflow:
                 workdir=workdir,
                 now=now,
                 unavailable_mcps=unavailable_mcps,
-                skills_dir=skills_dir,
             )
 
             while True:

@@ -1,5 +1,10 @@
 from .client import AcpClient, AcpError, AcpProcessExitedError, AcpRpcError
-from .mcp_bridge import build_acp_mcp_servers, extract_failed_mcp_server, read_only_mcp_tools
+from .mcp_bridge import (
+    build_acp_mcp_servers,
+    extract_failed_mcp_server,
+    read_only_mcp_tools,
+    sync_dsh_skills_link,
+)
 from .permissions import PermissionDecision, evaluate_permission
 from .protocol import (
     ParsedWorkerResult,
@@ -22,4 +27,5 @@ __all__ = [
     "extract_failed_mcp_server",
     "parse_worker_result",
     "read_only_mcp_tools",
+    "sync_dsh_skills_link",
 ]

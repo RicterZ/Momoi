@@ -3,6 +3,7 @@ import logging
 import os
 from collections import deque
 from dataclasses import replace
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -31,7 +32,7 @@ from .agent.model_round import ModelRoundRunner
 from .agent.tool_batch import ToolBatchExecutor
 from .agent.tool_executor import ToolExecutor, artifact_root, tool_result_root
 from .agent.tool_surface import ToolSurface
-from .acp import AcpClient
+from .acp import AcpClient, sync_dsh_skills_link
 from .dispatch import AgentWorker, CommandRouter, OutboxWorker, Scheduler
 from .turns import TurnRunner
 from .workflows.owner import OwnerUpdateController
@@ -171,10 +172,16 @@ class MomoiDaemon(
             connect_in_background=True,
             managed_by_acp=True,
         )
+        acp_env = self._build_acp_env(config)
+        if "DSH_HOME" in acp_env:
+            try:
+                sync_dsh_skills_link(Path(acp_env["DSH_HOME"]), config.workspace or config.database.parent)
+            except OSError:
+                log_event(logger, logging.WARNING, "acp_skills_link_failed", exc_info=True)
         self.acp_worker = AcpClient(
             config.worker.command,
             config.worker.args,
-            env=self._build_acp_env(config),
+            env=acp_env,
         )
         self.tool_surface = ToolSurface(
             self.mcp,
